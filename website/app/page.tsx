@@ -64,6 +64,7 @@ export default function Home() {
           </p>
           <div className="lp-actions">
             <Link href="#install" className="btn btn-primary">Install Uptime</Link>
+            <Link href="/demo" className="btn">Try the live demo</Link>
             <GithubButton className="btn btn-ghost">View on GitHub</GithubButton>
           </div>
         </section>

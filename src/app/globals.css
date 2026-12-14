@@ -1003,6 +1003,9 @@ a.item:hover {
   .page {
     padding: 24px 16px 64px;
   }
+  .item > .badge {
+    justify-self: start;
+  }
   h1 {
     font-size: 28px;
   }
@@ -1165,6 +1168,14 @@ a.item:hover {
 .lp-sub { font-size: 18px; line-height: 30px; color: var(--fg-3); padding-top: 6px; }
 .lp-sub strong, .lp-bar strong { font-weight: 500; color: var(--fg); }
 .lp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 32px; }
+
+/* website demo: the bar above the app, and the step the visitor can play */
+.demo-bar, .demo-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.demo-bar { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--fg-3); }
+.demo-bar strong { font-weight: 500; color: var(--fg); }
+.demo-next > :first-child { flex: 1 1 280px; }
+.demo-ask { height: auto; min-height: 30px; padding-block: 4px; white-space: normal; text-align: left; }
+.demo-ask[aria-pressed="true"] { background: var(--s4); }
 
 /* section: hairline with a short white tick, label, title, lead */
 .rule { position: relative; height: 1px; background: var(--line); }
