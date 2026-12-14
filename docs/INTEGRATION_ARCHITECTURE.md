@@ -53,6 +53,10 @@ GitHub App webhooks (commit and installation events) are not used yet: if someon
 
 **Setup:** Vercel → Team Settings → Webhooks → create webhook for *Deployment Created / Succeeded / Error / Canceled / Promoted*, URL = Uptime URL above. Paste the webhook **secret**. Optionally paste a Vercel **access token** (scoped to the team) + project id to sync deployment history (`GET https://api.vercel.com/v6/deployments?projectId=…&limit=20`).
 
+**Plans:** Vercel offers account webhooks only on [Pro and Enterprise](https://vercel.com/docs/webhooks). On the free (Hobby) plan, leave the webhook secret empty and enter an access token and the project id. Uptime then loads the 20 most recent deployments when you click **Connect**, and again each time you click **Sync deployments**. It does not sync on its own, so click the button after a deploy.
+
+> **Not confirmed yet:** the Vercel integration is covered by tests against simulated webhooks and API replies. It has not been tested successfully with a real Vercel account. If something fails, please open an issue.
+
 **Verification:** `x-vercel-signature` = hex HMAC-SHA1 of the raw body with the secret; timing-safe compare.
 
 **Normalization:** `payload.deployment.id` → deployment external id; `type` → status (`created→building`, `succeeded|ready→ready`, `error→error`, `canceled→canceled`, `promoted→ready`); `payload.deployment.meta.githubCommitSha|githubCommitMessage|githubCommitRef|githubCommitAuthorLogin` → commit fields; `payload.target` → environment (`production` or `preview`). `deployment.promoted` has no target: it makes the deployment a production one, ready at the time of promotion. Event dedupe key: webhook `id`. Deployments that arrive for a project id other than the configured one are ignored (one Vercel webhook can serve a whole team).
@@ -107,5 +111,5 @@ The raw body is read before parsing and reading stops at 1 MB; comparisons via `
 ## 10. Failure recovery
 
 - Webhooks: provider retries + our idempotent dedupe ⇒ at-least-once safe.
-- Pull syncs are idempotent upserts keyed by external id, so a missed webhook is healed by the next sync (*Sync now* button on Vercel integration).
+- Pull syncs are idempotent upserts keyed by external id, so a missed webhook is healed by the next sync (*Sync deployments* button on Vercel integration).
 - Credential failures set `integrations.status='error'` + `last_error`; UI shows *Reconnect*. Webhooks keep being accepted (secret is separate from API token).

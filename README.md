@@ -83,10 +83,10 @@ Eight tools: `list_projects`, `get_project_health`, `list_open_issues`, `get_iss
 | --- | --- | --- |
 | GitHub | [Connect GitHub button](docs/SELF_HOSTING.md#connect-github-button), or a fine-grained token | Contents + Metadata read; Issues write, used only when you create an issue |
 | Sentry | Internal integration webhook (HMAC-SHA256) | Issue & Event read. The token is optional, but needed for stack traces and, on most Sentry plans, to verify fixes |
-| Vercel | Account/team webhook (HMAC-SHA1) | Optional read token to backfill deployments |
+| Vercel | Account/team webhook (HMAC-SHA1), which needs a Vercel Pro or Enterprise plan | Read token to load deployments by hand: optional with the webhook, needed on the free plan |
 | HTTP checks | Probes from the Uptime server | None |
 
-Setup steps are shown in the app and in [docs/INTEGRATION_ARCHITECTURE.md](docs/INTEGRATION_ARCHITECTURE.md).
+Setup steps are shown in the app and in [docs/INTEGRATION_ARCHITECTURE.md](docs/INTEGRATION_ARCHITECTURE.md). The GitHub and Vercel integrations have not been confirmed with real accounts yet.
 
 ## Architecture
 
