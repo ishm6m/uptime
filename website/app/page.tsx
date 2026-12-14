@@ -63,9 +63,8 @@ export default function Home() {
             <strong>For apps built with coding agents.</strong> Uptime explains problems in plain language, briefs your agent on the fix, and checks in production whether it worked. Free, open source, and runs on your own server.
           </p>
           <div className="lp-actions">
-            <Link href="#install" className="btn btn-primary">Install Uptime</Link>
-            <Link href="/demo" className="btn">Try the live demo</Link>
-            <GithubButton className="btn btn-ghost">View on GitHub</GithubButton>
+            <Link href="#install" className="btn btn-primary btn-lg">Install Uptime</Link>
+            <Link href="/demo" className="btn btn-ghost btn-lg">Try the live demo</Link>
           </div>
         </section>
 
