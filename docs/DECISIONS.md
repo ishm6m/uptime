@@ -60,7 +60,7 @@
 - **Consequences:** Users without deploy/checks integrations still get verification via the observation window alone, labelled with which signals were used.
 
 ## ADR-011 — Plain CSS with design tokens
-- **Decision:** No CSS framework; tokens in `globals.css`, component classes co-located. StageShow kit (MIT) is used for illustrations on the website only.
+- **Decision:** No CSS framework; tokens in `globals.css`, component classes co-located. A vendored MIT-licensed kit is used for illustrations on the website only.
 - **Reasoning:** Small surface, full control over a restrained developer-tool aesthetic, no build plugins.
 - **Consequences:** Hanken Grotesk (text) and Archivo expanded (tags) are under the SIL Open Font License. They are downloaded at build time and served by Uptime itself.
 

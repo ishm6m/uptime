@@ -12,8 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Vendored third-party code (StageShow kit, MIT) is linted upstream.
-    "website/components/stageshow/**",
+    // Vendored third-party code (illustration kit, MIT) is linted upstream.
+    "website/components/illustration/**",
     "website/.next/**",
     "website/out/**",
     "dist/**",

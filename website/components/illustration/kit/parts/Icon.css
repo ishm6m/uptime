@@ -1,0 +1,8 @@
+/* Icon */
+
+@layer illustration {
+  .ss-icon {
+    display: block;
+    flex-shrink: 0;
+  }
+}

@@ -1,13 +1,13 @@
 "use client";
 
-// Landing hero, built on the StageShow kit (website/components/stageshow, MIT) from its dark-hero gold example.
+// Landing hero, built on the vendored illustration kit (website/components/illustration, MIT).
 // Story in one loop: an error group appears after a deploy, a fix is reported, and the same pill
 // turns to Verified once the error stays away. One lit color (green), only at the end.
 // Real strings: project, error, deploy commit, counts, statuses. The rest is placeholder bars.
 
 import { GitCommitHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge, Bar, Collapse, Spinner, Stage, Window, type Act } from "./stageshow/kit";
+import { Badge, Bar, Collapse, Spinner, Stage, Window, type Act } from "./illustration/kit";
 import "./hero.css";
 
 type S = { open: boolean; n: number; phase: "new" | "verifying" | "verified" };
