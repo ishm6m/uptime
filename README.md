@@ -227,4 +227,4 @@ npm run typecheck && npm run lint && npm test
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The landing-page illustration uses third-party MIT-licensed code, see its [notice](website/components/illustration/NOTICE.md).
+MIT, see [LICENSE](LICENSE).
