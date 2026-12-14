@@ -29,7 +29,7 @@ npm test             # vitest on an in-memory PGlite database
 npm run test:pg      # the same suite through the node-postgres driver (pglite-socket)
 ```
 
-To use a real Postgres, run `TEST_DATABASE_URL=postgres://… npx vitest run --no-file-parallelism`. **This erases that database.** CI runs all of these, and installs Uptime with Docker Compose from scratch.
+To use a real Postgres, run `TEST_DATABASE_URL=postgres://… npx vitest run --no-file-parallelism`. **This erases that database.** CI runs all of these, installs Uptime with Docker Compose from scratch, and upgrades an install of the previous version that has data (`scripts/upgrade.sh`).
 
 Tests never call real third-party APIs or AI providers: fetch is stubbed, and AI tests use local fake servers or the mock provider.
 
