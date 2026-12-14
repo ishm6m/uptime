@@ -1,0 +1,57 @@
+{
+  "name": "uptime",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build && npm run build:worker",
+    "build:worker": "esbuild src/worker/index.ts --bundle --platform=node --format=esm --target=node22 --external:pg --external:@electric-sql/pglite --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" --outfile=dist/worker.mjs",
+    "start": "next start",
+    "worker": "node dist/worker.mjs",
+    "migrate": "node dist/worker.mjs migrate",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests website",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "test:pg": "sh scripts/test-pg.sh",
+    "site": "next build website",
+    "site:dev": "next dev website"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@hugeicons/core-free-icons": "^4.5.0",
+    "@hugeicons/react": "^1.1.11",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "marked": "^18.4.1",
+    "next": "16.5.1",
+    "pg": "^8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "^0.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite-socket": "^0.3.3",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "description": "Self-hosted maintenance for apps built with AI coding agents",
+  "homepage": "https://uptime.ishmam.im",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ishm6m/uptime.git"
+  },
+  "bugs": "https://github.com/ishm6m/uptime/issues"
+}

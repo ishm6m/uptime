@@ -1,0 +1,74 @@
+# Self-hosted Uptime: Postgres + one-shot migration + web + worker.
+#   sh scripts/setup.sh [https://uptime.example.com]   # writes .env with generated secrets
+#   docker compose up -d --build
+# Guide: docs/SELF_HOSTING.md
+
+x-app: &app
+  build: .
+  image: uptime:local
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://uptime:${POSTGRES_PASSWORD:?Run "sh scripts/setup.sh" first, or set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}@db:5432/uptime
+    UPTIME_ENCRYPTION_KEY: ${UPTIME_ENCRYPTION_KEY:?Run "sh scripts/setup.sh" first, or set UPTIME_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  security_opt:
+    - no-new-privileges:true
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: uptime
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: uptime
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U uptime -d uptime"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["node", "worker.mjs", "migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    ports:
+      # This machine only. Put a reverse proxy with HTTPS in front, or set UPTIME_BIND=0.0.0.0 on a trusted network.
+      - "${UPTIME_BIND:-127.0.0.1}:${UPTIME_PORT:-3000}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["node", "worker.mjs"]
+    healthcheck:
+      # The worker touches this file at least between jobs; one slow AI job can take several minutes.
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - fs.statSync(os.tmpdir() + '/uptime-worker-alive').mtimeMs < 900000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

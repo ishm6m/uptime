@@ -1,0 +1,62 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npx next typegen && npx next typegen website
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Tests on Postgres 16
+        run: npx vitest run --no-file-parallelism
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+      - run: npm run build
+      - run: npm run site
+
+  compose:
+    name: Install with Docker Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Refuses to start without secrets
+        run: touch .env && ! docker compose config --quiet && rm .env
+      - run: sh scripts/setup.sh
+      - run: docker compose up -d --build --wait web worker
+      - run: sh scripts/smoke.sh
+      - if: failure()
+        run: docker compose ps -a && docker compose logs --tail 100
