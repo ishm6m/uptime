@@ -33,10 +33,11 @@ const SETUP: Record<"github" | "sentry" | "vercel", { title: string; why: string
     title: "Vercel",
     why: "Receives deployment events by signed webhook so Uptime can tell whether an issue started after a deploy, and verify fixes after the next deploy.",
     steps: [
+      "Vercel webhooks need a Pro or Enterprise plan. On the free plan, skip the webhook steps: enter an access token and the project ID, connect, and click Sync deployments after each deploy.",
       "Connect here first (secret empty) to get the webhook URL.",
       "Vercel → Team Settings → Webhooks → Create: events deployment.created, deployment.succeeded, deployment.error, deployment.canceled, deployment.promoted; your project; the URL below.",
       "Vercel shows the signing secret once: paste it into the Webhook secret field and save again.",
-      "Optional: an access token and the project ID backfill recent deployments.",
+      "Optional with the webhook: an access token and the project ID load recent deployments.",
     ],
   },
 };

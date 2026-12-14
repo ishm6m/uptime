@@ -30,7 +30,7 @@ const TRUST = [
 
 const INTEGRATIONS = [
   ["Sentry", "Errors, by signed webhook", "Issue and event read. The token adds stack traces and lets Uptime confirm that an error stopped."],
-  ["Vercel", "Deployments, by signed webhook", "A read token is optional, to load past deployments."],
+  ["Vercel", "Deployments, by signed webhook", "Webhooks need a Vercel Pro or Enterprise plan. On the free plan, use a read token and sync by hand."],
   ["GitHub", "Recent commits, and issues you choose to create", "Only the repositories you pick."],
   ["HTTP checks", "Whether your app responds as expected", "None"],
   ["Claude Code, Codex and other MCP clients", "Fix briefs, and fixes reported back", "A token you can revoke."],
