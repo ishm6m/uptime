@@ -154,10 +154,10 @@ export default function Home() {
           <div className="lp-head">
             <h2 className="lp-h2">Your agent can read production, not just code.</h2>
             <ArrowLink href="/docs/mcp">MCP setup</ArrowLink>
-            <p>Connect once. Your agent finds the issue, gets the stack trace and suspect deploy, and reports the fix. Uptime decides when it is verified.</p>
+            <p>Copy a ready-made fix prompt from any issue and paste it into your agent. Or connect over MCP, and your agent finds issues and reports fixes itself. Uptime gives you the setup command with your own address filled in.</p>
           </div>
           <div className="lp-code">
-            <CodeBlock code={`claude mcp add --transport http uptime \\\n  https://uptime.example.com/api/mcp \\\n  --header "Authorization: Bearer $UPTIME_TOKEN"\n\n> Use Uptime to find the most important production issue,\n  fix it, and report the result.`} copy={false} />
+            <CodeBlock code={`claude mcp add --transport http uptime \\\n  http://localhost:3000/api/mcp \\\n  --header "Authorization: Bearer $UPTIME_TOKEN"\n\n> Use Uptime to find the most important production issue,\n  fix it, and report the result.`} copy={false} />
           </div>
         </section>
 

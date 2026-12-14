@@ -16,11 +16,15 @@ In Uptime open **Coding agents (MCP)** and create a token (admins only). It is s
 
 ## 2. Add the server
 
+The **Coding agents (MCP)** page in Uptime shows these commands with your own address already filled in, plus a prompt to give your agent. Copy them from there, then put in your token.
+
+The examples below use `http://localhost:3000`, the default when Uptime runs on your computer. If yours runs on a server, use its address instead.
+
 **Claude Code**
 
 ```bash
 export UPTIME_TOKEN=upt_...
-claude mcp add --transport http uptime https://uptime.example.com/api/mcp \
+claude mcp add --transport http uptime http://localhost:3000/api/mcp \
   --header "Authorization: Bearer $UPTIME_TOKEN"
 ```
 
@@ -31,7 +35,7 @@ Or commit a project `.mcp.json` that reads the token from the environment:
   "mcpServers": {
     "uptime": {
       "type": "http",
-      "url": "https://uptime.example.com/api/mcp",
+      "url": "http://localhost:3000/api/mcp",
       "headers": { "Authorization": "Bearer ${UPTIME_TOKEN}" }
     }
   }
@@ -42,7 +46,7 @@ Or commit a project `.mcp.json` that reads the token from the environment:
 
 ```toml
 [mcp_servers.uptime]
-url = "https://uptime.example.com/api/mcp"
+url = "http://localhost:3000/api/mcp"
 bearer_token_env_var = "UPTIME_TOKEN"
 ```
 
@@ -51,7 +55,7 @@ Client configuration formats change. If yours differs, check your client's MCP d
 **Check it with curl**
 
 ```bash
-curl -s https://uptime.example.com/api/mcp \
+curl -s http://localhost:3000/api/mcp \
   -H "Authorization: Bearer $UPTIME_TOKEN" \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}'
