@@ -8,11 +8,13 @@ After upgrading: if you use Sentry, open the project's Integrations page and add
 
 - **Verification needs evidence.** An issue is verified only if the source of the error confirms that it did not come back: Sentry's own *last seen* time, Sentry plans that report every error, or the uptime check passing again. Otherwise the new result is *not enough evidence* and the issue stays open. Earlier versions could mark an issue verified because nothing had arrived.
 - Sentry's `regressed` and `escalating` states reopen an issue.
-- Works with current OpenAI, Anthropic and Gemini models: request parameters, output limits that leave room for thinking, and clear messages when a reply is cut off or declined. New setting `UPTIME_AI_MAX_TOKENS`.
-- Secrets are also removed from fix packet titles, MCP results and GitHub issues, and more kinds are recognised.
-- Errors that contain NUL characters are no longer lost.
-- If `UPTIME_ENCRYPTION_KEY` changed, the Integrations page opens and asks to connect again instead of failing.
+- **Simultaneous webhooks.** When the first events of a new issue arrived at the same moment, all but one could be rejected. Now they become occurrences of the same issue.
+- Requests to OpenAI, Anthropic and Gemini follow their current documentation: request parameters, output limits that leave room for thinking, and clear messages when a reply is cut off or declined. New setting `UPTIME_AI_MAX_TOKENS`. The default time limit per call is now 180 seconds for every provider (it was 60 for cloud models). Cost estimates know newer models.
+- Secrets are also removed from fix packet titles, MCP results and GitHub issues, and more kinds are recognised. Recognition works by pattern, so it cannot catch every secret.
+- Errors that contain NUL characters or broken Unicode are no longer lost.
+- If `UPTIME_ENCRYPTION_KEY` changed, project and issue pages open again, and the Integrations page asks to connect again.
 - A slow AI model no longer delays uptime checks. One failed check at the end of the window is checked again instead of failing the verification.
+- A diagnosis or verification that gives up after repeated errors says so on the issue. A long AI request is no longer started a second time while it runs.
 - A Sentry integration can be limited to one Sentry project, and one event can belong to two Uptime projects.
 - Promoted Vercel deployments count as production from the moment of promotion. Add `deployment.promoted` to the webhook.
 - Uptime checks can expect a redirect status such as 301.
