@@ -51,18 +51,20 @@ export function normalizeVercel(body: unknown, cfg: { vercelProjectId?: string |
   const d = w.payload.deployment;
   if (!status || !d) return [];
   if (cfg.vercelProjectId && w.payload.project?.id && w.payload.project.id !== cfg.vercelProjectId) return [];
-  const env = w.payload.target === "production" ? "production" : "preview";
+  // "promoted" has no target: it means that the deployment now serves production
+  const promoted = w.type === "deployment.promoted";
+  const env = promoted || w.payload.target === "production" ? "production" : "preview";
   const c = commitFromMeta(d.meta);
   return [{
     source: "vercel",
     kind: "deployment",
     externalId: `webhook:${w.id}`,
-    title: `Deployment ${status === "building" ? "started" : status}${c.commitSha ? ` · ${c.commitSha.slice(0, 7)}` : ""}`,
+    title: `Deployment ${promoted ? "promoted to production" : status === "building" ? "started" : status}${c.commitSha ? ` · ${c.commitSha.slice(0, 7)}` : ""}`,
     message: c.commitMessage,
     environment: env,
     occurredAt: new Date(w.createdAt),
     url: w.payload.links?.deployment ?? null,
-    deployment: { externalId: d.id, status, environment: env, url: d.url ? `https://${d.url.replace(/^https?:\/\//, "")}` : null, ...c },
+    deployment: { externalId: d.id, status, environment: env, promoted, url: d.url ? `https://${d.url.replace(/^https?:\/\//, "")}` : null, ...c },
     payload: { type: w.type, deployment_id: d.id, project_id: w.payload.project?.id ?? null },
   }];
 }

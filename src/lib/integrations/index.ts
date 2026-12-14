@@ -3,6 +3,7 @@ import { asSystem } from "../db";
 import { audit } from "../audit";
 import { decrypt, encrypt, randomToken } from "../crypto";
 import { AppError, notFound } from "../errors";
+import { redact } from "../ai/redact";
 import { ingest, type IngestResult } from "../ingest";
 import { enqueue } from "../jobs";
 import { hit } from "../ratelimit";
@@ -39,6 +40,7 @@ const Inputs = {
     client_secret: z.string().trim().min(16, "Paste the internal integration's Client Secret"),
     auth_token: opt,
     org_slug: opt,
+    project: opt.refine((v) => !v || /^[\w-]+$/.test(v), "Use the project's slug or numeric ID, for example my-app"),
     base_url: opt.refine((v) => !v || /^https:\/\//.test(v), "Sentry URL must use https"),
   }),
   vercel: z.object({ webhook_secret: z.preprocess((v) => (typeof v === "string" && !v.trim() ? null : v), z.string().trim().min(8, "Paste the webhook secret Vercel showed you").nullable().optional()), access_token: opt, vercel_project_id: opt, team_id: opt }),
@@ -73,10 +75,10 @@ export async function connectIntegration(ctx: Ctx, projectId: string, kind: Kind
   } else if (kind === "sentry") {
     const i = Inputs.sentry.parse(raw);
     if (i.auth_token && !i.org_slug) throw new AppError("Organization slug is required with an auth token");
-    if (i.auth_token) detail = await testSentry(fetchImpl, { baseUrl: i.base_url, org: i.org_slug!, token: i.auth_token }).catch((e) => {
+    if (i.auth_token) detail = await testSentry(fetchImpl, { baseUrl: i.base_url, org: i.org_slug!, token: i.auth_token, project: i.project }).catch((e) => {
       throw new AppError(`Sentry rejected the auth token: ${e.message}`);
     });
-    config = { org_slug: i.org_slug, base_url: i.base_url };
+    config = { org_slug: i.org_slug, project: i.project, base_url: i.base_url };
     secrets = { auth_token: i.auth_token };
     webhookSecret = i.client_secret;
   } else {
@@ -116,7 +118,13 @@ export async function listIntegrations(ctx: Ctx, projectId?: string): Promise<In
     ),
   );
   return rows.map(({ secrets_enc, ...r }) => {
-    const s = secrets_enc ? (JSON.parse(decrypt(secrets_enc)) as Record<string, string | null>) : {};
+    let s: Record<string, string | null> = {};
+    try {
+      if (secrets_enc) s = JSON.parse(decrypt(secrets_enc));
+    } catch {
+      // UPTIME_ENCRYPTION_KEY changed: this page is where the credentials are entered again, so it must open
+      r = { ...r, status: "error", last_error: "The stored credentials cannot be read with the current UPTIME_ENCRYPTION_KEY. Connect again." };
+    }
     return { ...r, has_api_token: Boolean(s.token || s.auth_token || s.access_token), webhook_url: r.kind === "github" ? null : `${publicUrl()}/api/webhooks/${r.kind}/${r.id}` };
   });
 }
@@ -228,9 +236,9 @@ export async function handleWebhook(kind: string, integrationId: string, req: Re
   let events;
   try {
     const body = JSON.parse(raw);
-    events = kind === "sentry" ? normalizeSentry(body, req.headers) : normalizeVercel(body, { vercelProjectId: integ.config.vercel_project_id });
+    events = kind === "sentry" ? normalizeSentry(body, req.headers, { project: integ.config.project }) : normalizeVercel(body, { vercelProjectId: integ.config.vercel_project_id });
   } catch (e) {
-    const msg = e instanceof z.ZodError ? `Unexpected ${kind} payload: ${e.issues.slice(0, 3).map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}` : `Invalid JSON from ${kind}`;
+    const msg = e instanceof z.ZodError ? `Unexpected ${kind} payload: ${e.issues.slice(0, 3).map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}` : e instanceof AppError ? e.message : `Invalid JSON from ${kind}`;
     await markIntegration(integ.id, { error: msg });
     return json(400, { error: msg });
   }
@@ -261,7 +269,8 @@ export async function createIssueOnGithub(ctx: Ctx, issueId: string, draft: { ti
   requireRole(ctx, "member");
   const issue = await getIssue(ctx, issueId);
   if (issue.github_issue_url) throw new AppError("A GitHub issue already exists for this issue", 409, "exists");
-  const d = z.object({ title: z.string().trim().min(3).max(250), body: z.string().trim().min(1).max(60000) }).parse(draft);
+  const input = z.object({ title: z.string().trim().min(3).max(250), body: z.string().trim().min(1).max(60000) }).parse(draft);
+  const d = { title: redact(input.title), body: redact(input.body) }; // the repository can be public, and the draft was editable
   const gh = await githubAccess(ctx.workspaceId, issue.project_id, fetchImpl).catch((e) => {
     throw new AppError(`GitHub did not give Uptime access to the repository. Reconnect GitHub for this project. (${e.message})`);
   });

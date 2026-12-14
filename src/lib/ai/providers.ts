@@ -12,7 +12,8 @@ export type ProviderConfig = {
 };
 
 export type CompletionRequest = { system: string; user: string; json: boolean; maxTokens: number; timeoutMs: number };
-export type Completion = { text: string; inputTokens: number | null; outputTokens: number | null };
+/** `stop` is set when the model did not finish: it ran out of output tokens, or declined to answer. */
+export type Completion = { text: string; inputTokens: number | null; outputTokens: number | null; stop?: "length" | "refused" };
 
 export const PROVIDER_LABELS: Record<ProviderKind, string> = {
   openai: "OpenAI",
@@ -29,7 +30,18 @@ export const DEFAULT_BASE: Partial<Record<ProviderKind, string>> = {
   openai_compatible: "http://localhost:1234/v1",
 };
 
-export const isLocal = (c: ProviderConfig) => c.kind === "ollama" || c.kind === "mock" || (c.kind === "openai_compatible" && /localhost|127\.0\.0\.1|host\.docker\.internal/.test(c.baseUrl ?? ""));
+/**
+ * Output limit per call. Current cloud models think before they answer and that counts against the limit,
+ * so it must be far above the ~1,500 tokens an answer needs. Only tokens actually used are billed.
+ * Other servers often have small context windows, so they get less.
+ */
+export const maxOutputTokens = (c: ProviderConfig) => Number(process.env.UPTIME_AI_MAX_TOKENS) || (["openai", "anthropic", "gemini"].includes(c.kind) ? 16000 : 4000);
+
+/** The provider's own words for "unfinished" → ours. Anything else is a normal end. */
+function stopOf(reason: string | null | undefined): Completion["stop"] {
+  if (["length", "max_tokens", "MAX_TOKENS", "model_context_window_exceeded"].includes(reason ?? "")) return "length";
+  if (["refusal", "content_filter", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"].includes(reason ?? "")) return "refused";
+}
 
 const trim = (u: string) => u.replace(/\/+$/, "");
 
@@ -37,20 +49,32 @@ async function openaiChat(fetchImpl: Fetch, base: string, c: ProviderConfig, r: 
   const body: Record<string, unknown> = {
     model: c.model,
     messages: [{ role: "system", content: r.system }, { role: "user", content: r.user }],
-    max_tokens: r.maxTokens,
-    temperature: 0.1,
+    // OpenAI: newer models reject `max_tokens` and any non-default temperature. Other servers may only know `max_tokens`.
+    ...(c.kind === "openai" ? { max_completion_tokens: r.maxTokens } : { max_tokens: r.maxTokens, temperature: 0.1 }),
   };
   if (r.json && c.jsonMode !== false) body.response_format = { type: "json_object" };
-  const res = await httpJson<{ choices: Array<{ message: { content: string | null } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } }>(
+  const res = await httpJson<{ choices: Array<{ finish_reason?: string | null; message: { content: string | null; refusal?: string | null } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } }>(
     fetchImpl,
     `${trim(base)}/chat/completions`,
     { method: "POST", headers: { "content-type": "application/json", ...(c.apiKey ? { authorization: `Bearer ${c.apiKey}` } : {}) }, body: JSON.stringify(body), timeoutMs: r.timeoutMs },
   );
-  return { text: res.choices?.[0]?.message?.content ?? "", inputTokens: res.usage?.prompt_tokens ?? null, outputTokens: res.usage?.completion_tokens ?? null };
+  const choice = res.choices?.[0];
+  return { text: choice?.message?.content ?? "", inputTokens: res.usage?.prompt_tokens ?? null, outputTokens: res.usage?.completion_tokens ?? null, stop: choice?.message?.refusal ? "refused" : stopOf(choice?.finish_reason) };
 }
 
-/** One completion call. All model access in Uptime goes through here. */
+/** One completion call. All model access in Uptime goes through here. A model with a lower output limit is retried with less. */
 export async function complete(c: ProviderConfig, r: CompletionRequest, fetchImpl: Fetch = fetch): Promise<Completion> {
+  try {
+    return await call(c, r, fetchImpl);
+  } catch (e) {
+    const less = [4096, 1800].find((n) => n < r.maxTokens);
+    const limit = e instanceof ProviderError && e.status === 400 && /max\w*tokens|maximum context/i.test(e.message) && !/unsupported/i.test(e.message);
+    if (!less || !limit) throw e;
+    return complete(c, { ...r, maxTokens: less }, fetchImpl);
+  }
+}
+
+async function call(c: ProviderConfig, r: CompletionRequest, fetchImpl: Fetch): Promise<Completion> {
   await assertProviderUrl(c.baseUrl || (c.kind === "ollama" ? DEFAULT_BASE.ollama : null));
   switch (c.kind) {
     case "openai":
@@ -64,21 +88,22 @@ export async function complete(c: ProviderConfig, r: CompletionRequest, fetchImp
       return openaiChat(fetchImpl, `${trim(c.baseUrl || DEFAULT_BASE.ollama!)}/v1`, c, r);
     case "anthropic": {
       if (!c.apiKey) throw new ProviderError("Anthropic API key missing", 401);
-      const res = await httpJson<{ content: Array<{ type: string; text?: string }>; usage?: { input_tokens?: number; output_tokens?: number } }>(
+      const res = await httpJson<{ content: Array<{ type: string; text?: string }>; stop_reason?: string | null; usage?: { input_tokens?: number; output_tokens?: number } }>(
         fetchImpl,
         `${trim(c.baseUrl || "https://api.anthropic.com")}/v1/messages`,
         {
           method: "POST",
           headers: { "content-type": "application/json", "x-api-key": c.apiKey, "anthropic-version": "2023-06-01" },
-          body: JSON.stringify({ model: c.model, max_tokens: r.maxTokens, temperature: 0.1, system: r.system, messages: [{ role: "user", content: r.user }] }),
+          // no temperature: current Claude models reject it
+          body: JSON.stringify({ model: c.model, max_tokens: r.maxTokens, system: r.system, messages: [{ role: "user", content: r.user }] }),
           timeoutMs: r.timeoutMs,
         },
       );
-      return { text: res.content.filter((b) => b.type === "text").map((b) => b.text).join(""), inputTokens: res.usage?.input_tokens ?? null, outputTokens: res.usage?.output_tokens ?? null };
+      return { text: res.content.filter((b) => b.type === "text").map((b) => b.text).join(""), inputTokens: res.usage?.input_tokens ?? null, outputTokens: res.usage?.output_tokens ?? null, stop: stopOf(res.stop_reason) };
     }
     case "gemini": {
       if (!c.apiKey) throw new ProviderError("Gemini API key missing", 401);
-      const res = await httpJson<{ candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }>(
+      const res = await httpJson<{ candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>; promptFeedback?: { blockReason?: string }; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number } }>(
         fetchImpl,
         `${trim(c.baseUrl || "https://generativelanguage.googleapis.com")}/v1beta/models/${encodeURIComponent(c.model)}:generateContent`,
         {
@@ -87,15 +112,17 @@ export async function complete(c: ProviderConfig, r: CompletionRequest, fetchImp
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: r.system }] },
             contents: [{ role: "user", parts: [{ text: r.user }] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: r.maxTokens, ...(r.json ? { responseMimeType: "application/json" } : {}) },
+            generationConfig: { maxOutputTokens: r.maxTokens, ...(r.json ? { responseMimeType: "application/json" } : {}) },
           }),
           timeoutMs: r.timeoutMs,
         },
       );
       return {
-        text: res.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "",
+        text: res.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? "",
         inputTokens: res.usageMetadata?.promptTokenCount ?? null,
-        outputTokens: res.usageMetadata?.candidatesTokenCount ?? null,
+        // thinking tokens are billed as output
+        outputTokens: res.usageMetadata ? (res.usageMetadata.candidatesTokenCount ?? 0) + (res.usageMetadata.thoughtsTokenCount ?? 0) : null,
+        stop: res.promptFeedback?.blockReason ? "refused" : stopOf(res.candidates?.[0]?.finishReason),
       };
     }
     case "mock":

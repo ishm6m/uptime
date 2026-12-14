@@ -24,8 +24,8 @@ const SETUP: Record<"github" | "sentry" | "vercel", { title: string; why: string
     why: "Receives new and changed Sentry issues by signed webhook. Uptime groups them, links them to deploys and diagnoses them.",
     steps: [
       "Sentry → Settings → Developer Settings → Custom Integrations → Create New Integration → Internal Integration.",
-      "Permissions: Issue & Event: Read. Enable the 'issue' webhook (and Alert Rule Action if you want alert-rule events).",
-      "Copy the Client Secret (and optionally the token) into the form below and connect.",
+      "Permissions: Issue & Event: Read. Enable the 'issue' webhook. Enable 'error' too if your Sentry plan has it (Business or Enterprise): it reports every occurrence.",
+      "Copy the Client Secret and the token into the form below and connect. The token is optional, but without it or the 'error' webhook Uptime cannot confirm that an error stopped, and verification ends as 'not enough evidence'.",
       "Paste the webhook URL Uptime shows into the integration's Webhook URL field and save.",
     ],
   },
@@ -34,7 +34,7 @@ const SETUP: Record<"github" | "sentry" | "vercel", { title: string; why: string
     why: "Receives deployment events by signed webhook so Uptime can tell whether an issue started after a deploy, and verify fixes after the next deploy.",
     steps: [
       "Connect here first (secret empty) to get the webhook URL.",
-      "Vercel → Team Settings → Webhooks → Create: events deployment.created, deployment.succeeded, deployment.error, deployment.canceled; your project; the URL below.",
+      "Vercel → Team Settings → Webhooks → Create: events deployment.created, deployment.succeeded, deployment.error, deployment.canceled, deployment.promoted; your project; the URL below.",
       "Vercel shows the signing secret once: paste it into the Webhook secret field and save again.",
       "Optional: an access token and the project ID backfill recent deployments.",
     ],
@@ -142,6 +142,12 @@ function IntegrationCard({ kind, projectId, admin, g, repo, picker }: { kind: "g
               </>
             )}
           </dl>
+        )}
+        {g && kind === "sentry" && !g.config.project && (
+          <div className="notice notice-warn">No Sentry project is set. This integration receives the errors of every project in the Sentry organization, and all of them appear here.</div>
+        )}
+        {g && kind === "sentry" && !g.has_api_token && (
+          <div className="notice notice-warn">No auth token. Uptime cannot ask Sentry whether an error came back, so fixes can only be verified for errors that Sentry sends through the &apos;error&apos; webhook.</div>
         )}
         {g?.last_error && <div className="notice notice-bad">Last error: {g.last_error}</div>}
         {g?.webhook_url && (

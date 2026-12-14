@@ -59,16 +59,12 @@ export async function listChecks(ctx: Ctx, projectId: string) {
   });
 }
 
-/** "Run now" from the UI: queue immediately. */
-export async function runCheckNow(ctx: Ctx, id: string) {
-  await tx(ctx, (sql) => enqueue(sql, { kind: "run_check", workspaceId: ctx.workspaceId, payload: { checkId: id }, dedupeKey: `check:${id}` }));
-}
-
 export type CheckOutcome = { ok: boolean; statusCode: number | null; latencyMs: number; error: string | null };
 
-/** One HTTP probe: manual redirects (max 5), each hop SSRF-checked, body read up to 256 KB. */
+/** One HTTP probe: manual redirects (max 5; none when a redirect is the expected answer), each hop SSRF-checked, body read up to 256 KB. */
 export async function probe(c: { url: string; expected_status: number; timeout_ms: number; expected_text: string | null }, fetchImpl: typeof fetch = fetch): Promise<CheckOutcome> {
   const start = Date.now();
+  const follow = c.expected_status < 300 || c.expected_status > 399;
   const signal = AbortSignal.timeout(c.timeout_ms);
   try {
     let url = new URL(c.url);
@@ -77,7 +73,7 @@ export async function probe(c: { url: string; expected_status: number; timeout_m
       if (process.env.UPTIME_ALLOW_PRIVATE_CHECKS !== "true") await assertPublicUrl(url, "the server operator can allow it with UPTIME_ALLOW_PRIVATE_CHECKS=true");
       res = await fetchImpl(url, { redirect: "manual", signal, headers: { "user-agent": `UptimeMonitor/1.0 (+${process.env.UPTIME_PUBLIC_URL ?? "self-hosted"})` } });
       const loc = res.headers.get("location");
-      if (res.status >= 300 && res.status < 400 && loc) {
+      if (follow && res.status >= 300 && res.status < 400 && loc) {
         url = new URL(loc, url);
         continue;
       }

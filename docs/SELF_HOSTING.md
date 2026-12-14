@@ -227,6 +227,7 @@ All variables are documented in [.env.example](../.env.example). The important o
 | `UPTIME_ALLOW_PRIVATE_CHECKS` | `false` | Allow HTTP checks to private addresses |
 | `UPTIME_PRIVATE_PROVIDER_HOSTS` | local Ollama and LM Studio | Private addresses allowed for AI and self-hosted Sentry |
 | `UPTIME_EVENT_RETENTION_DAYS` | `30` | Raw events older than this are deleted daily |
+| `UPTIME_AI_MAX_TOKENS` | `16000`, or `4000` for local and compatible servers | Output limit per model call, including the model's thinking |
 | `GITHUB_APP_*` | empty | One shared GitHub App for all workspaces |
 
 Changing `UPTIME_ENCRYPTION_KEY` makes stored credentials unreadable; connect the integrations and AI providers again afterwards. Changing `POSTGRES_PASSWORD` after the first start does not change the password inside the database.

@@ -127,6 +127,8 @@ Each integration is a row in `integrations` (kind, project, non-secret config, e
 - Claim: `UPDATE jobs SET status='running', locked_until=now()+interval '5 min' WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_at<=now() ORDER BY run_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`.
 - Failure → `attempts+1`, exponential backoff (`30s · 2^attempts`), `dead` after `max_attempts` (default 5). Dead jobs stay in the table with their last error, which the worker also logs.
 - Stuck `running` jobs past `locked_until` are re-queued.
+- A running job renews its lock every minute, so a slow model call is not started twice. A job whose worker died in its last attempt becomes `dead`. A diagnosis or verification that gave up is recorded on the issue.
+- Lanes: each worker runs three for `run_check`, one for verification and pruning, one for `diagnose_issue`, `fetch_sentry_event` and `sync_vercel`. A slow model cannot delay monitoring.
 - Kinds: `diagnose_issue`, `run_check`, `verify_issue`, `sync_vercel`, `fetch_sentry_event`, `prune_events`.
 - Check scheduler: every tick, enqueue `run_check` for enabled checks whose `next_run_at <= now()`.
 - With PGlite (single-process dev DB) the worker loop runs **inline** in the web process (`instrumentation.ts`); with Postgres it runs as a separate process.

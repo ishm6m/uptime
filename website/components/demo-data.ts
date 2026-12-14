@@ -139,7 +139,7 @@ ${d.facts.map(([f]) => `- Fact: ${f}`).join("\n")}
 - Make the smallest change that fixes the root cause; do not refactor unrelated code.
 - Add or update a test that fails without the fix.
 - Do not deploy or merge without the user's approval.
-- When done, call the Uptime MCP tool \`report_fix_result\` with a summary and the commit SHA. Uptime will verify the fix in production; do not claim it is resolved.`;
+- When done, call the Uptime MCP tool \`report_fix_result\` with a summary and the commit SHA. Uptime will check in production whether it worked; do not claim it is resolved.`;
 }
 
 export type Steps = Record<string, Step>;
@@ -172,7 +172,7 @@ export const QUESTIONS: Array<[string, (s: Steps) => string]> = [
         "No fix has been reported for it yet. Open the checkout issue to try that step.",
         "Not proven. A fix was reported, but it is not deployed yet.",
         "Not proven yet. The fix is live and the error has not come back, but the 33 minute watch is still running.",
-        "Yes. The fix is live, and the error stayed away for the whole 33 minute watch.",
+        "Yes. The fix is live, and the source of the error confirms that it stayed away for the whole 33 minute watch.",
       ][s.checkout],
   ],
 ];

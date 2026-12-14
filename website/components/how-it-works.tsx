@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { IssueStatus } from "@/components/ui";
 import "./how-it-works.css";
 
-// The real pipeline: lib/ingest.ts → lib/ai/diagnose.ts → reportFix → verifyIssue in lib/issues.ts.
+// The real pipeline: lib/ingest.ts → lib/ai/diagnose.ts → reportFix in lib/issues.ts → lib/verify.ts.
 // Wide screens place steps in three lanes by who acts; narrow screens read as a list that names the actor.
 
 function Step({ at, title, who, status, children }: { at: string; title: string; who: string; status: ReactNode; children: ReactNode }) {
@@ -50,7 +50,7 @@ export function HowItWorks() {
           Review the brief, ship the fix and report it. Uptime never changes your code.
         </Step>
         <Step at="verify" title="Verify" who="Automatic" status={<IssueStatus status="resolved" resolution="verified" />}>
-          Watches production. Passes if the error stays away and checks are up.
+          Watches production. Passes only with proof that the error stopped; otherwise it says what is missing.
         </Step>
         <li className="flow-loop">
           <p><b>Error comes back?</b> The issue reopens and is diagnosed again.</p>

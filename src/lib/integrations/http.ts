@@ -43,9 +43,12 @@ export async function httpJson<T>(fetchImpl: Fetch, url: string, init: RequestIn
     const retryAfter = ra ? new Date(Date.now() + (Number(ra) ? Number(ra) * 1000 : Math.max(0, Date.parse(ra) - Date.now()))) : undefined;
     let detail = "";
     try {
-      detail = (await res.text()).slice(0, 300);
+      detail = await res.text();
+      // providers wrap the useful sentence in JSON
+      const j = JSON.parse(detail) as { error?: { message?: unknown }; message?: unknown; detail?: unknown };
+      detail = [j.error?.message, j.error, j.message, j.detail].find((m): m is string => typeof m === "string") ?? detail;
     } catch {}
-    throw new ProviderError(`${new URL(url).host} responded ${res.status}${detail ? `: ${detail}` : ""}`, res.status, retryAfter);
+    throw new ProviderError(`${new URL(url).host} responded ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ""}`, res.status, retryAfter);
   }
   return (await res.json()) as T;
 }

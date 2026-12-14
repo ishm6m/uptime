@@ -1,11 +1,12 @@
-import { asSystem } from "@/lib/db";
-import { diagnoseIssue } from "@/lib/ai/diagnose";
+import { asSystem, withWorkspace } from "@/lib/db";
+import { diagnoseIssue, recordFailedDiagnosis } from "@/lib/ai/diagnose";
 import { runCheck, scheduleDueChecks } from "@/lib/checks";
 import { integrationSecrets, runVercelSync } from "@/lib/integrations";
 import { ProviderError, type Fetch } from "@/lib/integrations/http";
 import { fetchLatestSentryEvent } from "@/lib/integrations/sentry";
-import { verifyIssue } from "@/lib/issues";
-import { claim, complete, enqueue, fail, RetryLater, type Job } from "@/lib/jobs";
+import { cleanText } from "@/lib/ingest";
+import { claim, complete, enqueue, extendLock, fail, reapExpired, RetryLater, type Job, type JobKind } from "@/lib/jobs";
+import { markInconclusive, verifyIssue } from "@/lib/verify";
 
 type Deps = { fetch: Fetch; log: (msg: string, extra?: Record<string, unknown>) => void };
 const defaultDeps: Deps = {
@@ -37,7 +38,7 @@ async function handle(job: Job, deps: Deps): Promise<"done" | "deferred"> {
       await runCheck(ws, p.checkId, deps.fetch);
       return "done";
     case "verify_issue": {
-      const r = await verifyIssue(ws, p.issueId);
+      const r = await verifyIssue(ws, p.issueId, new Date(), deps.fetch);
       if (r.outcome === "not_due") {
         await defer(job, r.at);
         return "deferred";
@@ -55,7 +56,7 @@ async function handle(job: Job, deps: Deps): Promise<"done" | "deferred"> {
       if (!issue?.fingerprint.startsWith("sentry:")) return "done";
       const s = await integrationSecrets(ws, issue.project_id, "sentry");
       if (!s?.secrets.auth_token || !s.config.org_slug) return "done";
-      const ev = await fetchLatestSentryEvent(deps.fetch, { baseUrl: s.config.base_url, org: s.config.org_slug, token: s.secrets.auth_token }, issue.fingerprint.slice(7));
+      const ev = cleanText(await fetchLatestSentryEvent(deps.fetch, { baseUrl: s.config.base_url, org: s.config.org_slug, token: s.secrets.auth_token }, issue.fingerprint.slice(7)));
       await asSystem((sql) =>
         sql.query(`UPDATE issues SET stack = coalesce($2::jsonb, stack), message = coalesce(message, $3) WHERE id=$1`, [p.issueId, ev.stack ? JSON.stringify(ev.stack.slice(-60)) : null, ev.message]),
       );
@@ -75,17 +76,29 @@ async function handle(job: Job, deps: Deps): Promise<"done" | "deferred"> {
   }
 }
 
+/** A job that will not be tried again must not leave the issue waiting for it. */
+async function gaveUp(job: Job, error: string) {
+  const { issueId, trigger } = job.payload as Record<string, string>;
+  if (job.kind === "diagnose_issue") await recordFailedDiagnosis(job.workspace_id!, issueId, trigger ?? "auto_new", `Gave up after ${job.attempts} attempts. ${error}`);
+  if (job.kind === "verify_issue") await withWorkspace(job.workspace_id!, (sql) => markInconclusive(sql, job.workspace_id!, issueId, "Uptime could not finish the verification because of repeated errors. Details are in the worker log."));
+}
+
 /** Claim and run one job. Returns false when the queue is empty. */
-export async function runOne(deps: Partial<Deps> = {}): Promise<boolean> {
+export async function runOne(deps: Partial<Deps> = {}, kinds?: JobKind[]): Promise<boolean> {
   const d = { ...defaultDeps, ...deps };
-  const job = await claim();
+  const job = await claim(kinds);
   if (!job) return false;
+  const beat = setInterval(() => void extendLock(job.id).catch(() => {}), 60_000);
   try {
     if ((await handle(job, d)) === "done") await complete(job.id);
   } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
     const retryAt = e instanceof RetryLater ? e.at : e instanceof ProviderError ? e.retryAfter : undefined;
     const dead = await fail(job, e, retryAt);
-    d.log(dead ? "job dead-lettered" : "job failed, will retry", { jobId: job.id, kind: job.kind, error: e instanceof Error ? e.message : String(e) });
+    d.log(dead ? "job dead-lettered" : "job failed, will retry", { jobId: job.id, kind: job.kind, error });
+    if (dead) await gaveUp(job, error);
+  } finally {
+    clearInterval(beat);
   }
   return true;
 }
@@ -99,29 +112,42 @@ export async function drain(deps: Partial<Deps> = {}, max = 100) {
 
 let lastPrune = 0;
 
-/** Long-running loop: schedule checks, run jobs, sleep when idle. */
+/**
+ * Jobs run in separate lanes, so a model that takes minutes never delays an uptime check.
+ * Several check lanes keep one site that times out from holding up the others.
+ */
+const CHECKS: JobKind[] = ["run_check"];
+const REST: JobKind[] = ["verify_issue", "prune_events"];
+const SLOW: JobKind[] = ["diagnose_issue", "fetch_sentry_event", "sync_vercel"];
+const LANES = [CHECKS, CHECKS, CHECKS, REST, SLOW];
+
+/** Long-running loop: schedule checks and run every lane until aborted. */
 export async function loop(signal: AbortSignal, deps: Partial<Deps> = {}, onAlive: () => Promise<void> = async () => {}) {
   const d = { ...defaultDeps, ...deps };
   const idleMs = Number(process.env.UPTIME_WORKER_POLL_MS ?? 2000);
+  const repeat = async (step: () => Promise<boolean>) => {
+    while (!signal.aborted) {
+      try {
+        if (!(await step())) await new Promise((r) => setTimeout(r, idleMs));
+      } catch (e) {
+        d.log("worker loop error", { error: e instanceof Error ? e.message : String(e) });
+        await new Promise((r) => setTimeout(r, idleMs * 5));
+      }
+    }
+  };
   d.log("worker started");
-  while (!signal.aborted) {
-    try {
+  await Promise.all([
+    repeat(async () => {
       await scheduleDueChecks(); // also proves the database is reachable
+      for (const job of await reapExpired()) await gaveUp(job, "The worker stopped during the last attempt.");
       await onAlive();
       if (Date.now() - lastPrune > 24 * 3600e3) {
         lastPrune = Date.now();
         await asSystem((sql) => enqueue(sql, { kind: "prune_events", workspaceId: null, payload: {}, dedupeKey: "prune" }));
       }
-      let worked = 0;
-      while (!signal.aborted && worked < 20 && (await runOne(d))) {
-        worked++;
-        await onAlive();
-      }
-      if (!worked) await new Promise((r) => setTimeout(r, idleMs));
-    } catch (e) {
-      d.log("worker loop error", { error: e instanceof Error ? e.message : String(e) });
-      await new Promise((r) => setTimeout(r, idleMs * 5));
-    }
-  }
+      return false;
+    }),
+    ...LANES.map((kinds) => repeat(() => runOne(d, kinds))),
+  ]);
   d.log("worker stopped");
 }

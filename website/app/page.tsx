@@ -29,7 +29,7 @@ const TRUST = [
 ];
 
 const INTEGRATIONS = [
-  ["Sentry", "Errors, by signed webhook", "Issue and event read. A token is optional, for full stack traces."],
+  ["Sentry", "Errors, by signed webhook", "Issue and event read. The token adds stack traces and lets Uptime confirm that an error stopped."],
   ["Vercel", "Deployments, by signed webhook", "A read token is optional, to load past deployments."],
   ["GitHub", "Recent commits, and issues you choose to create", "Only the repositories you pick."],
   ["HTTP checks", "Whether your app responds as expected", "None"],
@@ -60,7 +60,7 @@ export default function Home() {
         <section className="lp-hero wrap-x">
           <h1 className="lp-h1">Know what broke.<br />Know it’s fixed.</h1>
           <p className="lp-sub">
-            <strong>For apps built with coding agents.</strong> Uptime explains problems in plain language, briefs your agent on the fix, and verifies it in production. Free, open source, and runs on your own server.
+            <strong>For apps built with coding agents.</strong> Uptime explains problems in plain language, briefs your agent on the fix, and checks in production whether it worked. Free, open source, and runs on your own server.
           </p>
           <div className="lp-actions">
             <Link href="#install" className="btn btn-primary">Install Uptime</Link>
@@ -107,12 +107,12 @@ export default function Home() {
                 </div>
               </div>
             </Card>
-            <Card title="Proof" tag="Verify" text="An issue is verified only when the fix is live and the error stays away.">
+            <Card title="Proof" tag="Verify" text="Verified means the fix is live and the source of the error confirms it stopped. No proof, no green badge.">
               <div className="art">
                 <div className="tile">
                   <span className="tile-head"><span>Verified resolved</span></span>
                   <div className="ticks">
-                    {["Fix deployed", "No recurrence in the window", "HTTP checks passing"].map((t) => (
+                    {["Fix deployed", "Sentry: not seen since", "HTTP checks passing"].map((t) => (
                       <span key={t}><HugeiconsIcon icon={Tick02Icon} size={16} strokeWidth={3.5} aria-hidden /> {t}</span>
                     ))}
                   </div>

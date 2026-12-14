@@ -1,6 +1,6 @@
 # Uptime
 
-**Open-source maintenance for apps built with AI coding agents.** Uptime watches your production app, explains problems in plain language, briefs your coding agent on the fix, and verifies the fix actually worked.
+**Open-source maintenance for apps built with AI coding agents.** Uptime watches your production app, explains problems in plain language, briefs your coding agent on the fix, and checks in production whether the fix worked.
 
 Detect → Understand → Investigate → Fix → Verify
 
@@ -8,7 +8,7 @@ Detect → Understand → Investigate → Fix → Verify
 - **Understand**: AI diagnoses built only from evidence. Facts cite their evidence, guesses are labelled as hypotheses, confidence and missing information are explicit.
 - **Investigate**: ask questions about your app; get answers grounded in its issues, deployments and checks.
 - **Fix**: copy a fix packet into Claude Code or Codex, let them pull it over MCP, or open a GitHub issue after previewing it.
-- **Verify**: an issue counts as verified only when the fix is deployed and the error stays away for an observation window.
+- **Verify**: a fix counts as verified only when it is deployed and the source of the error confirms that it did not come back during an observation window. Without that evidence, Uptime says *not enough evidence*.
 
 Bring your own model (OpenAI, Anthropic, Gemini, any OpenAI-compatible endpoint) or run fully local with Ollama. AI can be switched off; detection, grouping, deploy correlation, fix packets and verification still work.
 
@@ -82,7 +82,7 @@ Eight tools: `list_projects`, `get_project_health`, `list_open_issues`, `get_iss
 | Source | How | Access needed |
 | --- | --- | --- |
 | GitHub | [Connect GitHub button](docs/SELF_HOSTING.md#connect-github-button), or a fine-grained token | Contents + Metadata read; Issues write, used only when you create an issue |
-| Sentry | Internal integration webhook (HMAC-SHA256) | Issue & Event read (optional token for full stack traces) |
+| Sentry | Internal integration webhook (HMAC-SHA256) | Issue & Event read. The token is optional, but needed for stack traces and, on most Sentry plans, to verify fixes |
 | Vercel | Account/team webhook (HMAC-SHA1) | Optional read token to backfill deployments |
 | HTTP checks | Probes from the Uptime server | None |
 
@@ -137,7 +137,7 @@ flowchart TB
   class web,worker area
 ```
 
-Dashed parts are optional. Left out to keep it readable: the web process also calls the model (Ask) and GitHub (connecting, reading commits for fix packets, creating an issue when you click Create). The worker can also pull deployments from Vercel and stack traces from Sentry if you add a token.
+Dashed parts are optional. Left out to keep it readable: the web process also calls the model (Ask) and GitHub (connecting, reading commits for an agent's fix packet, creating an issue when you click Create). The worker can also pull deployments from Vercel and stack traces from Sentry if you add a token.
 
 **There are no outbound notifications yet.** Uptime doesn't send email, Slack or Discord messages. Changes show up in the dashboard, and your agent can read them over MCP.
 
@@ -164,7 +164,8 @@ flowchart TB
   open -- person or agent reviews --> investigating
   investigating -- fix reported --> progress
   progress -- fix is live --> watch
-  watch -- quiet, checks pass --> resolved
+  watch -- confirmed gone, checks pass --> resolved
+  watch -- not enough evidence --> progress
   watch -- error is back --> reopened
   resolved -- error is back --> reopened
   reopened -- diagnosed and reviewed again --> investigating
@@ -180,7 +181,7 @@ flowchart TB
 | **AI, if enabled** | Explains the issue when it is new, when it returns, or when someone asks. It never sets severity or marks an issue resolved. |
 | **You or your agent** | Investigate, fix, deploy and report. You can also acknowledge, ignore, reopen or resolve an issue by hand. A manual resolve is labelled `manual`, never `verified`. |
 
-The diagram shows the usual path. Three exceptions: a fix can be reported from any status except `ignored`; when a failing HTTP check recovers, verification starts without a fix report; and if the error stays away but a check is failing when the window ends, verification fails and the status doesn't change. The window is 30 minutes by default and longer for errors that occur rarely. See [every transition](docs/DATABASE_SCHEMA.md#6-issue-lifecycle) and [how AI output is checked](docs/AI_ARCHITECTURE.md).
+The diagram shows the usual path. Three exceptions: a fix can be reported from any status except `ignored`; when a failing HTTP check recovers, verification starts without a fix report; and if a check is failing when the window ends, Uptime waits for it, up to a day. Silence alone is never a pass: if the source of the error cannot confirm that it stopped, the result is `inconclusive` and the issue stays open. The window is 30 minutes by default and longer for errors that occur rarely. See [every transition](docs/DATABASE_SCHEMA.md#6-issue-lifecycle) and [how AI output is checked](docs/AI_ARCHITECTURE.md).
 
 ## Extending Uptime
 
@@ -189,12 +190,12 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, the code map an
 | I want to change… | Start here | Also update |
 | --- | --- | --- |
 | How events become issues | [`src/lib/ingest.ts`](src/lib/ingest.ts) | [`tests/webhooks.test.ts`](tests/webhooks.test.ts) |
-| Issue statuses or verification | [`src/lib/issues.ts`](src/lib/issues.ts) | [`tests/journeys.test.ts`](tests/journeys.test.ts) |
+| Issue statuses or verification | [`src/lib/issues.ts`](src/lib/issues.ts), [`src/lib/verify.ts`](src/lib/verify.ts) | [`tests/journeys.test.ts`](tests/journeys.test.ts) |
 | HTTP monitoring | [`src/lib/checks.ts`](src/lib/checks.ts) | [`tests/checks-jobs.test.ts`](tests/checks-jobs.test.ts) |
 | What the AI sees or says | [`evidence.ts`](src/lib/ai/evidence.ts), [`prompts.ts`](src/lib/ai/prompts.ts), [`schemas.ts`](src/lib/ai/schemas.ts) in [`src/lib/ai`](src/lib/ai) | The guards in [`diagnose.ts`](src/lib/ai/diagnose.ts) |
 | Dashboard screens | [`src/app/app`](src/app/app), [`src/components`](src/components) | [`src/app/actions.ts`](src/app/actions.ts) for anything that writes |
 
-**Add a signal source.** Write a module like [`sentry.ts`](src/lib/integrations/sentry.ts) that verifies the signature and returns `NormalizedEvent[]`. Grouping, diagnosis and verification then work unchanged. Register it in [`integrations/index.ts`](src/lib/integrations/index.ts) (`Kind`, `KINDS`, `Inputs`, `connectIntegration`, `handleWebhook`), add its form to [`integration-forms.tsx`](src/components/integration-forms.tsx) and the [integrations page](<src/app/app/(shell)/projects/[id]/integrations/page.tsx>), and add a migration, because the database only accepts known `integrations.kind` values.
+**Add a signal source.** Write a module like [`sentry.ts`](src/lib/integrations/sentry.ts) that verifies the signature and returns `NormalizedEvent[]`. Grouping and diagnosis then work unchanged. Register it in [`integrations/index.ts`](src/lib/integrations/index.ts) (`Kind`, `KINDS`, `Inputs`, `connectIntegration`, `handleWebhook`), say in `errorEvidence` ([`verify.ts`](src/lib/verify.ts)) how the source confirms that an error stopped (until then its fixes end as `inconclusive`), add its form to [`integration-forms.tsx`](src/components/integration-forms.tsx) and the [integrations page](<src/app/app/(shell)/projects/[id]/integrations/page.tsx>), and add a migration, because the database only accepts known `integrations.kind` values.
 
 **Add an AI provider.** Any OpenAI-compatible endpoint already works without code. For another API, add a case in [`providers.ts`](src/lib/ai/providers.ts), list it in [`settings.ts`](src/lib/ai/settings.ts) and the [settings form](src/components/settings-forms.tsx), and add a migration for `ai_providers.kind`.
 

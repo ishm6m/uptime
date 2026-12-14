@@ -34,7 +34,7 @@ GitHub App webhooks (commit and installation events) are not used yet: if someon
 
 ## 3. Sentry
 
-**Setup:** Sentry → Settings → Developer Settings → *Custom Integration → Internal Integration*. Webhook URL = Uptime URL above. Enable *issue* and *error* webhooks (alert-rule action optional). Permissions: *Issue & Event: Read*. Paste **Client Secret** (webhook verification) and optionally the **auth token** + org slug (for pulling the latest event's full stack trace).
+**Setup:** Sentry → Settings → Developer Settings → *Custom Integration → Internal Integration*. Webhook URL = Uptime URL above. Enable the *issue* webhook, and *error* if your plan has it (Sentry: Business or Enterprise; alert-rule action optional). Permissions: *Issue & Event: Read*. Paste **Client Secret** (webhook verification) and the **auth token** + org slug (optional; used to pull the latest event's stack trace and to ask when an issue was last seen). Set **Sentry project** (slug or numeric ID): the integration sends the issues of every project in the organization, and Uptime ignores the others only if this is set.
 
 **Verification:** `Sentry-Hook-Signature` = hex HMAC-SHA256 of the raw body with the Client Secret; timing-safe compare.
 
@@ -43,8 +43,8 @@ GitHub App webhooks (commit and installation events) are not used yet: if someon
 | Resource / action | Effect |
 |---|---|
 | `issue` / `created` | Upsert issue (fingerprint `sentry:<issue.id>`), enqueue diagnosis; if token present enqueue `fetch_sentry_event` for stack |
-| `issue` / `resolved`, `ignored`, `unresolved` | Recorded as activity; Sentry's state is shown but **does not** mark Uptime verified |
-| `error` / `created` | Occurrence event: dedupe on `event_id`, fingerprint `sentry:<issue_id>`, stack from `exception.values[].stacktrace.frames` |
+| `issue` / `resolved`, `archived`, `assigned`, `unresolved` | Recorded as activity; never marks anything verified. `unresolved` with substatus `regressed` or `escalating`, or a `lastSeen` after the fix went live (or after the issue was resolved), means the error is back → `reopened`. It is not counted as an occurrence. Any other `unresolved` during the window blocks verification |
+| `error` / `created` | Occurrence event (the first one is the same as `issue` / `created` and counted once): dedupe on `event_id`, fingerprint `sentry:<issue_id>`, stack from `exception.values[].stacktrace.frames` |
 | `event_alert` / `triggered` | Same as error |
 
 **Regression:** an occurrence for an Uptime issue in `resolved` → `reopened` + diagnosis re-run (`trigger=auto_regression`).
@@ -55,7 +55,7 @@ GitHub App webhooks (commit and installation events) are not used yet: if someon
 
 **Verification:** `x-vercel-signature` = hex HMAC-SHA1 of the raw body with the secret; timing-safe compare.
 
-**Normalization:** `payload.deployment.id` → deployment external id; `type` → status (`created→building`, `succeeded|ready→ready`, `error→error`, `canceled→canceled`, `promoted→ready`); `payload.deployment.meta.githubCommitSha|githubCommitMessage|githubCommitRef|githubCommitAuthorLogin` → commit fields; `payload.target` → environment (`production` or `preview`). Event dedupe key: webhook `id`. Deployments that arrive for a project id other than the configured one are ignored (one Vercel webhook can serve a whole team).
+**Normalization:** `payload.deployment.id` → deployment external id; `type` → status (`created→building`, `succeeded|ready→ready`, `error→error`, `canceled→canceled`, `promoted→ready`); `payload.deployment.meta.githubCommitSha|githubCommitMessage|githubCommitRef|githubCommitAuthorLogin` → commit fields; `payload.target` → environment (`production` or `preview`). `deployment.promoted` has no target: it makes the deployment a production one, ready at the time of promotion. Event dedupe key: webhook `id`. Deployments that arrive for a project id other than the configured one are ignored (one Vercel webhook can serve a whole team).
 
 **Regression indicator:** issues whose `first_seen` falls within 2 h after a production deployment get `first_deployment_id` set; the deployment row shows *N new issues after this deploy*.
 
@@ -63,10 +63,10 @@ GitHub App webhooks (commit and installation events) are not used yet: if someon
 
 ## 5. Uptime (HTTP) checks
 
-Native, no third party. Per check: URL (http/https), interval (60–3600 s, default 300), expected status (default 200), timeout (1–30 s, default 10), optional expected substring (first 256 KB of body). `GET` with `User-Agent: UptimeMonitor/1.0 (+{UPTIME_PUBLIC_URL})`, redirects followed (max 5).
+Native, no third party. Per check: URL (http/https), interval (60–3600 s, default 300), expected status (default 200), timeout (1–30 s, default 10), optional expected substring (first 256 KB of body). `GET` with `User-Agent: UptimeMonitor/1.0 (+{UPTIME_PUBLIC_URL})`, redirects followed (max 5), unless the expected status is itself a redirect (3xx).
 
 - **SSRF guard:** hostname resolved; loopback/private/link-local/metadata ranges rejected unless `UPTIME_ALLOW_PRIVATE_CHECKS=true`.
-- **Issues from checks:** 2 consecutive failures → issue fingerprint `check:<id>` (`severity` high), auto-recovery recorded as an event; the issue is verified-resolved by the normal verification rules (passing checks + no recurrence).
+- **Issues from checks:** 2 consecutive failures → issue fingerprint `check:<id>` (`severity` high), auto-recovery recorded as an event; the issue is verified-resolved by the normal verification rules (the check passed again after it recovered).
 - Cost guard: min interval 60 s, no retries within an interval.
 
 ## 6. MCP

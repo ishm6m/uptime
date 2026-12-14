@@ -4,8 +4,9 @@ import { audit } from "../audit";
 import { decrypt, encrypt, hint } from "../crypto";
 import { AppError, notFound } from "../errors";
 import { requireRole, tx, type Ctx } from "../workspaces";
-import { complete, listModels, type ProviderConfig, type ProviderKind } from "./providers";
+import { complete, listModels, maxOutputTokens, type ProviderConfig, type ProviderKind } from "./providers";
 import type { Fetch } from "../integrations/http";
+import { assertFinished } from "./run";
 
 export type ProviderRow = {
   id: string;
@@ -134,8 +135,9 @@ export async function testProvider(ctx: Ctx, id: string, fetchImpl: Fetch = fetc
   let ok = false;
   let error: string | null = null;
   try {
-    const r = await complete(cfg, { system: "Reply with JSON only.", user: 'Return exactly {"ok": true}', json: true, maxTokens: 20, timeoutMs: 60000 }, fetchImpl);
+    const r = await complete(cfg, { system: "Reply with JSON only.", user: 'Return exactly {"ok": true}', json: true, maxTokens: Math.min(4096, maxOutputTokens(cfg)), timeoutMs: 60000 }, fetchImpl);
     ok = /"ok"\s*:\s*true/.test(r.text);
+    if (!ok) assertFinished(cfg, r);
     if (!ok) error = `Model replied but not with the expected JSON: ${r.text.slice(0, 120)}`;
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);

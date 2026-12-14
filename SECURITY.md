@@ -30,7 +30,7 @@ Please do **not** open a public issue. Use GitHub's private vulnerability report
 
 **AI**
 - AI can be disabled per workspace; then nothing is sent to any model.
-- Evidence sent to a model is redacted (API keys, GitHub/Slack/AWS/Google tokens, JWTs, private keys, bearer credentials, connection strings, email and IP addresses) and wrapped as untrusted data. Prompts instruct the model to ignore instructions inside evidence, and output is validated against a schema and checked in code: unknown citations are removed, uncited facts are demoted, confidence is capped when evidence is thin.
+- Text that leaves Uptime (model prompts, fix packets, MCP results, GitHub issues) is redacted by pattern: API keys, GitHub/Slack/AWS/Google tokens, JWTs, private keys, bearer credentials, passwords, connection strings, email and IP addresses. Links in MCP results keep their IP address. Patterns cannot recognise every secret, so read a GitHub draft before you create it. Evidence sent to a model is also wrapped as untrusted data. Prompts instruct the model to ignore instructions inside evidence, and output is validated against a schema and checked in code: unknown citations are removed, uncited facts are demoted, confidence is capped when evidence is thin.
 - Fix packets tell coding agents to treat production data as untrusted input.
 
 **Actions with side effects**

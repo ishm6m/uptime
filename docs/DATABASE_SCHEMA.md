@@ -45,7 +45,7 @@ Workspace-scoped (all have `workspace_id uuid not null` + RLS): everything else.
 | `github_installations` | id, workspace_id, installation_id, account_login, repos jsonb, created_at, updated_at | `unique(workspace_id, installation_id)`; no credentials |
 | `checks` | id, workspace_id, project_id, url, interval_seconds ≥ 60, expected_status, timeout_ms ≤ 30000, expected_text, enabled, next_run_at, last_ok | idx(next_run_at) where enabled |
 | `check_results` | id, workspace_id, check_id, ok, status_code, latency_ms, error, created_at | idx(check_id, created_at desc) |
-| `events` | id, workspace_id, project_id, issue_id, deployment_id, source, kind, external_id, fingerprint, title, message, level, environment, payload jsonb, occurred_at, received_at, is_demo | **`unique(workspace_id, source, external_id)`** (dedupe), idx(issue_id, occurred_at desc) |
+| `events` | id, workspace_id, project_id, issue_id, deployment_id, source, kind, external_id, fingerprint, title, message, level, environment, payload jsonb, occurred_at, received_at, is_demo | **`unique(project_id, source, external_id)`** (dedupe), idx(issue_id, occurred_at desc) |
 | `issues` | id, workspace_id, project_id, fingerprint, title, message, culprit, stack, level, severity, status, resolution, verification, first_seen, last_seen, occurrences, environment, source, external_url, first_deployment_id, fix_reported_at, verify_after, resolved_at, github_issue_url, is_demo | **`unique(project_id, fingerprint)`**; status/severity/verification checks; idx(workspace_id, status, last_seen desc) |
 | `deployments` | id, workspace_id, project_id, source, external_id, status, commit_sha, commit_message, branch, environment, url, author, created_at, ready_at, is_demo | `unique(project_id, source, external_id)`; idx(project_id, created_at desc) |
 | `diagnoses` | id, workspace_id, issue_id, status, provider_kind, model, prompt_version, output jsonb, evidence jsonb, error, input_tokens, output_tokens, cost_usd, trigger, created_at | idx(issue_id, created_at desc) |
@@ -108,6 +108,7 @@ stateDiagram-v2
   reopened --> fix_in_progress: fix reported
   resolved --> fix_in_progress: fix reported
   fix_in_progress --> resolved: verification passed (Uptime)
+  fix_in_progress --> fix_in_progress: inconclusive, not enough evidence (Uptime)
   fix_in_progress --> reopened: error back while verifying (Uptime)
   resolved --> reopened: error back (Uptime) or reopened by hand
   ignored --> open: un-ignored
@@ -115,7 +116,17 @@ stateDiagram-v2
 
 Not drawn, to keep it readable: any status except `resolved` and `ignored` can be resolved by hand (`resolution=manual`) or ignored. Opening an issue page does not change its status. An ignored issue keeps counting events but is not reopened or diagnosed. When a failing HTTP check recovers, verification starts from any status except `resolved` and `ignored`, without a fix report.
 
-`verification`: `none → pending → passed | failed`. Pending starts when a fix is reported **and** a successful deployment happens after it (or immediately if the agent reports `deployed=true`). `verify_after` is `workspace.observation_minutes` (default 30) after the start, or three times the average gap between occurrences if that is longer, up to 7 days. The `verify_issue` job then checks: no occurrences since start **and** all enabled checks' latest result ok → `resolved/verified`; otherwise `failed` with the reason. New occurrences also set the status to `reopened`; a failing check leaves the status as it is, and the next production deploy starts verification again.
+`verification`: `none → pending → passed | failed | inconclusive`. Pending starts when a fix is reported **and** a successful production deployment happens after it (or immediately if the agent reports `deployed=true`). `verify_after` is `workspace.observation_minutes` (default 30) after the start, or three times the average gap between occurrences if that is longer, up to 7 days. The `verify_issue` job (`src/lib/verify.ts`) then decides:
+
+| Result | When |
+|---|---|
+| `passed` → `resolved/verified` | The source of the error confirms that it did not come back, and no enabled check is failing |
+| `failed` → `reopened` | The error came back: an event, a Sentry `regressed` or `escalating` issue webhook, or Sentry's own *last seen* time after the start |
+| `inconclusive`, status unchanged | Nobody can confirm it. The note says what is missing |
+
+"Confirms" depends on the source. **Sentry:** with an auth token, Uptime asks when the issue was last seen. Without one, only issues that arrived through the `error` webhook count, because only those report repeats. **HTTP check:** the same check passed again after the recovery that started the window. If a check is failing, Sentry does not answer or the check has not run yet, the job looks again later, for at most a day, then ends as `inconclusive`. The next production deploy, or *Mark deployed*, starts verification again.
+
+Ignoring, un-ignoring, reopening and manual resolving clear `verification` and its note.
 
 ## 7. AI analysis history
 

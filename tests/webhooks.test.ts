@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { POST } from "@/app/api/webhooks/[source]/[id]/route";
-import { connectIntegration, revealWebhookSecret } from "@/lib/integrations";
+import { asSystem } from "@/lib/db";
+import { connectIntegration, listIntegrations, revealWebhookSecret } from "@/lib/integrations";
 import { listIssues } from "@/lib/issues";
 import { projectDeployments } from "@/lib/projects";
 import { freshDb, sentryErrorPayload, sentryIssuePayload, sentrySig, setup, vercelPayload, vercelSig } from "./helpers";
@@ -45,7 +46,7 @@ describe("Sentry webhooks", () => {
     }
     const issues = await listIssues(s.ctx, { projectId: s.projectId });
     expect(issues).toHaveLength(1);
-    expect(issues[0].occurrences).toBe(3); // created + e1 + e2 (e2 redelivery deduped)
+    expect(issues[0].occurrences).toBe(2); // created and e1 are the same occurrence, then e2 (redelivery deduped)
     expect(issues[0].stack?.at(-1)).toMatchObject({ filename: "app/api/checkout/route.ts", in_app: true });
   });
 
@@ -98,6 +99,15 @@ describe("Body limit", () => {
 });
 
 describe("Connecting from the form", () => {
+  it("still lists integrations whose credentials were stored with another encryption key", async () => {
+    const t = await setup("key-changed");
+    await connectIntegration(t.ctx, t.projectId, "sentry", { client_secret: SENTRY_SECRET });
+    await asSystem((sql) => sql.query(`UPDATE integrations SET secrets_enc='v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:AAAA' WHERE project_id=$1`, [t.projectId]));
+    expect(await listIntegrations(t.ctx, t.projectId)).toMatchObject([{ status: "error", has_api_token: false, last_error: expect.stringMatching(/Connect again/) }]);
+    await connectIntegration(t.ctx, t.projectId, "sentry", { client_secret: SENTRY_SECRET });
+    expect(await listIntegrations(t.ctx, t.projectId)).toMatchObject([{ status: "connected", last_error: null }]);
+  });
+
   it("accepts a first Vercel connect with blank optional fields and generates a signing secret", async () => {
     const t = await setup("blank-form");
     const r = await connectIntegration(t.ctx, t.projectId, "vercel", { webhook_secret: "", vercel_project_id: "", access_token: "", team_id: "" });

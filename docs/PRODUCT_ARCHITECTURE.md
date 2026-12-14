@@ -46,7 +46,7 @@ We deliberately do **not** target enterprises with existing observability stacks
 4. Ask questions about a project ("what changed after the last deploy?") answered from stored evidence only.
 5. Generate a **fix packet** (markdown brief) for a coding agent, or let the agent pull it over MCP.
 6. Create a GitHub issue from an Uptime issue (explicit click).
-7. Agent reports a fix → next deploy → observation window → verified or reopened.
+7. Agent reports a fix → next deploy → observation window → verified, reopened, or not enough evidence.
 
 ## 7. User journeys
 
@@ -64,7 +64,7 @@ journey
     Claude Code reports fix result: 4: Claude Code
   section Verify
     Vercel deploy lands: 4: Uptime
-    30-min window, no recurrence, checks green: 5: Uptime
+    30-min window, Sentry confirms no recurrence, checks green: 5: Uptime
     Issue marked "Verified resolved": 5: Maya
 ```
 

@@ -56,8 +56,8 @@
 - **Consequences:** Tokens must be stored by the user in their agent config; we show them once and support revocation.
 
 ## ADR-010 — Verified resolution is computed, never asserted
-- **Decision:** `resolved+verified` only from the `verify_issue` job (no recurrence during observation window + checks passing). Manual resolve is stored as `resolution='manual'` and shown differently. Sentry "resolved" is informational.
-- **Consequences:** Users without deploy/checks integrations still get verification via the observation window alone, labelled with which signals were used.
+- **Decision:** `resolved+verified` only from the `verify_issue` job, and only with positive evidence: the source of the error confirms that it did not come back during the observation window, and checks pass. Missing evidence is `inconclusive`, never a pass. Manual resolve is stored as `resolution='manual'` and shown differently. Sentry "resolved" is informational.
+- **Consequences:** Sentry sends `error` webhooks only on Business and Enterprise plans. On other plans silence means nothing, so verifying needs the (free) auth token. The note lists the signals that were used, or what is missing.
 
 ## ADR-011 — Plain CSS with design tokens
 - **Decision:** No CSS framework; tokens in `globals.css`, component classes co-located. A vendored MIT-licensed kit is used for illustrations on the website only.

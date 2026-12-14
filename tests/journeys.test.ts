@@ -5,7 +5,8 @@ import { addProvider } from "@/lib/ai/settings";
 import { latestDiagnoses } from "@/lib/ai/diagnose";
 import { asSystem } from "@/lib/db";
 import { connectIntegration, createIssueOnGithub, listIntegrations, revealWebhookSecret } from "@/lib/integrations";
-import { getIssue, reportFix, transition, verifyIssue } from "@/lib/issues";
+import { getIssue, reportFix, transition } from "@/lib/issues";
+import { verifyIssue } from "@/lib/verify";
 import { createProject, listProjects, projectDeployments } from "@/lib/projects";
 import { createWorkspace, requireMember } from "@/lib/workspaces";
 import { drain } from "@/worker/runner";
@@ -57,7 +58,7 @@ describe("Journey 2: production error → diagnosis", () => {
     expect(p.open_issues).toBe(1);
     const issueRow = (await asSystem((sql) => sql.query<{ id: string }>(`SELECT id FROM issues WHERE workspace_id=$1`, [s.ws.id])))[0];
     const issue = await getIssue(s.ctx, issueRow.id);
-    expect(issue).toMatchObject({ status: "open", occurrences: 2, severity: "medium" });
+    expect(issue).toMatchObject({ status: "open", occurrences: 1, severity: "medium" }); // both webhooks report the first occurrence
     const [d] = await latestDiagnoses(s.ctx, issue.id);
     expect(d).toMatchObject({ status: "ok", provider_kind: "mock", trigger: "auto_new" });
     expect(d.output!.confidence).toBe("low");

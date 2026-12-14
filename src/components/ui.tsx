@@ -45,6 +45,7 @@ export function Verification({ v }: { v: string }) {
     pending: ["badge-warn", "Verifying"],
     passed: ["badge-ok", "Verified"],
     failed: ["badge-bad", "Verification failed"],
+    inconclusive: ["badge-warn", "Not verified: not enough evidence"],
   };
   const [tone, label] = map[v] ?? ["", v];
   return (

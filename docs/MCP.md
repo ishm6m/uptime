@@ -82,7 +82,7 @@ Every tool returns structured content (with an output schema) plus a text copy. 
 
 1. When the fix is in production (`deployed: true`, a later production deploy from Vercel, or **Mark deployed** in the UI), verification starts.
 2. The observation window is the workspace setting (default 30 minutes) or 3× the issue's usual time between occurrences, whichever is longer, capped at 7 days.
-3. If the error does not recur and the project's checks pass during the window, the issue becomes **verified resolved**. If it recurs, it is **reopened** with verification failed.
+3. If the source of the error confirms that it did not come back, and the project's checks pass, the issue becomes **verified resolved**. If it came back, it is **reopened** with verification `failed`. If nobody can confirm it (for example Sentry without an auth token), verification is `inconclusive` and the issue stays open. An agent must not present that as fixed.
 
 An issue seen only once has weak evidence either way, and Uptime says so in the verification note.
 

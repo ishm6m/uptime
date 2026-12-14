@@ -91,6 +91,10 @@ export async function diagnoseIssue(workspaceId: string, issueId: string, trigge
   }
 }
 
+/** The job gave up (for example, the provider stayed unreachable): show that instead of "no diagnosis yet". */
+export const recordFailedDiagnosis = (workspaceId: string, issueId: string, trigger: string, error: string) =>
+  storeDiagnosis(workspaceId, issueId, { status: "failed", trigger, error: redact(error).slice(0, 1000) });
+
 export async function latestDiagnoses(ctx: Ctx, issueId: string, limit = 5) {
   return tx(ctx, (sql) => sql.query<DiagnosisRow>(`SELECT * FROM diagnoses WHERE issue_id=$1 ORDER BY created_at DESC LIMIT $2`, [issueId, limit]));
 }
@@ -165,26 +169,23 @@ export async function askProject(ctx: Ctx, projectId: string, question: string, 
   }
 }
 
-export async function recentQuestions(ctx: Ctx, projectId: string) {
-  return tx(ctx, (sql) =>
-    sql.query<{ id: string; question: string; answer: Answer; created_at: Date }>(
-      `SELECT id, question, answer, created_at FROM investigations WHERE project_id=$1 AND answer IS NOT NULL ORDER BY created_at DESC LIMIT 10`,
-      [projectId],
-    ),
-  );
-}
-
 // ── Fix packet (deterministic, no model call) ───────────────────────────
 
 export type FixPacket = { markdown: string; issue: Pick<Issue, "id" | "title" | "severity" | "status" | "occurrences">; diagnosis: Diagnosis | null };
 
-export async function fixPacket(ctx: Ctx, issueId: string): Promise<FixPacket> {
+/**
+ * Built from stored data. Commits come from the evidence of an earlier diagnosis; only when there are none
+ * and `fetchImpl` is given (an agent asked for the packet, not a page view) is GitHub asked.
+ */
+export async function fixPacket(ctx: Ctx, issueId: string, fetchImpl: Fetch | null = null): Promise<FixPacket> {
   const issue = await getIssue(ctx, issueId);
-  const [diag] = (await latestDiagnoses(ctx, issueId, 5)).filter((d) => d.status === "ok");
+  const past = await latestDiagnoses(ctx, issueId, 5);
+  const diag = past.find((d) => d.status === "ok");
+  const saved = past.find((d) => d.evidence?.items.some((i) => i.type === "commit"))?.evidence!.items.filter((i) => i.type === "commit");
   const tl = await issueTimeline(ctx, issueId);
-  const ev = await buildIssueEvidence(ctx.workspaceId, issueId).catch(() => null);
+  const ev = await buildIssueEvidence(ctx.workspaceId, issueId, saved ? null : fetchImpl).catch(() => null);
   const deploys = ev?.items.filter((i) => i.type === "deployment").slice(0, 4) ?? [];
-  const commits = ev?.items.filter((i) => i.type === "commit") ?? [];
+  const commits = saved ?? ev?.items.filter((i) => i.type === "commit") ?? [];
   const correlation = ev?.items.find((i) => i.id === "K0")?.data.finding as string | undefined;
   const stack = ev?.items.find((i) => i.type === "stack")?.data.frames as string[] | undefined;
   const d = diag?.output ?? null;
@@ -202,9 +203,9 @@ export async function fixPacket(ctx: Ctx, issueId: string): Promise<FixPacket> {
     "",
     `## Error`,
     "```",
-    redact(issue.message ?? issue.title).slice(0, 2000),
+    (issue.message ?? issue.title).slice(0, 2000),
     "```",
-    issue.culprit ? `Culprit: \`${redact(issue.culprit)}\`` : "",
+    issue.culprit ? `Culprit: \`${issue.culprit}\`` : "",
     "",
     `## Stack trace (most relevant frames)`,
     stack?.length ? "```\n" + stack.slice(0, 20).join("\n") + "\n```" : "_No stack trace available._",
@@ -213,7 +214,7 @@ export async function fixPacket(ctx: Ctx, issueId: string): Promise<FixPacket> {
     correlation ? `- ${correlation}` : "- Deployment correlation unknown.",
     ...deploys.map((x) => `- Deployment ${x.data.status} ${x.data.commit ?? ""} ${x.data.created_at ?? ""}${x.data.is_suspect ? " ← deployed shortly before the first occurrence" : ""}${x.data.commit_message ? ` — "${x.data.commit_message}"` : ""}`),
     ...commits.slice(0, 5).map((c) => `- Commit ${c.data.sha}: ${c.data.message}`),
-    ...tl.fixes.map((f) => `- Previous fix attempt (${new Date(f.created_at).toISOString()}): ${redact(f.summary)}${f.commit_sha ? ` [${f.commit_sha}]` : ""}`),
+    ...tl.fixes.map((f) => `- Previous fix attempt (${new Date(f.created_at).toISOString()}): ${f.summary}${f.commit_sha ? ` [${f.commit_sha}]` : ""}`),
     "",
     `## Diagnosis${d ? ` (AI, ${diag!.provider_kind} ${diag!.model}, confidence ${d.confidence})` : ""}`,
     d ? d.summary : "_No AI diagnosis yet. Investigate from the evidence above._",
@@ -228,7 +229,8 @@ export async function fixPacket(ctx: Ctx, issueId: string): Promise<FixPacket> {
     `- Make the smallest change that fixes the root cause; do not refactor unrelated code.`,
     `- Add or update a test that fails without the fix.`,
     `- Do not deploy or merge without the user's approval.`,
-    `- When done, call the Uptime MCP tool \`report_fix_result\` with issue_id \`${issue.id}\`, a summary and the commit SHA. Uptime will verify the fix in production; do not claim it is resolved.`,
+    `- When done, call the Uptime MCP tool \`report_fix_result\` with issue_id \`${issue.id}\`, a summary and the commit SHA. Uptime will check in production whether it worked; do not claim it is resolved.`,
   ];
-  return { markdown: lines.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n"), issue: { id: issue.id, title: issue.title, severity: issue.severity, status: issue.status, occurrences: issue.occurrences }, diagnosis: d };
+  // the packet leaves Uptime (agent, clipboard, GitHub): redact the whole text, so no field can be forgotten
+  return { markdown: redact(lines.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n")), issue: { id: issue.id, title: redact(issue.title), severity: issue.severity, status: issue.status, occurrences: issue.occurrences }, diagnosis: d };
 }

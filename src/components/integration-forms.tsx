@@ -39,8 +39,9 @@ export function ConnectForm({ projectId, kind, connected, defaultRepo }: { proje
       {kind === "sentry" && (
         <>
           <Input name="client_secret" label="Client Secret" type="password" required mono hint="From your Sentry internal integration. Used only to verify webhook signatures." />
-          <Input name="org_slug" label="Organization slug (optional)" placeholder="acme" hint="With an auth token, Uptime fetches full stack traces for new issues." />
-          <Input name="auth_token" label="Auth token (optional)" type="password" mono hint="The internal integration's token. Needs Issue & Event: Read." />
+          <Input name="project" label="Sentry project (recommended)" placeholder="my-app" mono hint="Slug or numeric ID. Sentry sends the errors of all projects in the organization; Uptime keeps only this one." />
+          <Input name="org_slug" label="Organization slug (recommended)" placeholder="acme" hint="With the auth token, Uptime fetches stack traces and checks whether an error came back after a fix." />
+          <Input name="auth_token" label="Auth token (recommended)" type="password" mono hint="The internal integration's token. Needs Issue & Event: Read. Without it, most fixes cannot be verified." />
           <Input name="base_url" label="Sentry URL (self-hosted only)" placeholder="https://sentry.io" />
         </>
       )}

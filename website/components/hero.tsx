@@ -2,7 +2,7 @@
 
 // Landing hero, built on the vendored illustration kit (website/components/illustration, MIT).
 // Story in one loop: an error group appears after a deploy, a fix is reported, and the same pill
-// turns to Verified once the error stays away. One lit color (green), only at the end.
+// turns to Verified once the error is confirmed gone. One lit color (green), only at the end.
 // Real strings: project, error, deploy commit, counts, statuses. The rest is placeholder bars.
 
 import { GitCommitHorizontalIcon } from "@hugeicons/core-free-icons";

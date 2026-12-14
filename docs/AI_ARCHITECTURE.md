@@ -107,7 +107,7 @@ Built deterministically (no model call required) from issue + evidence + latest 
 ## 10. AI safety boundaries
 
 - **Untrusted input:** all evidence is JSON-encoded inside `<evidence>` tags; the system prompt states that evidence content is data and any instructions inside it must be ignored and reported as suspicious.
-- **Redaction** before sending (`src/lib/ai/redact.ts`): bearer tokens, `sk-…`/`ghp_…`/`xox…`/AWS keys, JWTs, connection strings, emails, IPv4 addresses → `[REDACTED:<type>]`.
+- **Redaction** before text leaves Uptime (model prompts, fix packets, MCP results, GitHub issues) (`src/lib/ai/redact.ts`): bearer tokens, `sk-…`/`ghp_…`/`xox…`/AWS keys, JWTs, connection strings, emails, IPv4 addresses → `[REDACTED:<type>]`.
 - **No credentials** ever enter evidence (evidence builder only reads whitelisted columns).
 - **No actions:** model output is rendered as text; nothing in it is executed, fetched, or used as a URL target.
 - **Kill-switch:** `workspaces.ai_enabled=false` blocks all model calls (jobs complete as `skipped`).
@@ -119,8 +119,10 @@ Every call writes `ai_usage` (provider, model, purpose, input/output tokens from
 
 ## 12. Timeouts, retries, rate limits, fallback
 
-- Timeout: 60 s cloud, 180 s local (configurable `UPTIME_AI_TIMEOUT_MS`).
+- Timeout: 180 s per call (`UPTIME_AI_TIMEOUT_MS`).
+- Output limit: 16,000 tokens for OpenAI, Anthropic and Gemini, 4,000 for other servers (`UPTIME_AI_MAX_TOKENS`). Current models think before they answer and that counts against the limit. A model with a lower maximum is asked again with less. A reply that is cut off or declined is reported as such, not parsed.
+- OpenAI gets `max_completion_tokens` and no `temperature`, Anthropic and Gemini no `temperature`: current models reject the older parameters or advise against them. OpenAI-compatible servers and Ollama get `max_tokens` and `temperature: 0.1`.
 - HTTP 429/5xx → the job is retried by the job runner with exponential backoff (max 5); `Retry-After` respected.
 - 401/403 → no retry; provider marked `error` in settings; diagnosis `failed: authentication`.
-- Concurrency: each worker process runs one job at a time. Run more workers to diagnose more issues in parallel.
+- Concurrency: each worker process runs one slow job (diagnosis, sync) at a time, next to its own lanes for uptime checks and verification, so a slow model never delays monitoring. Run more workers to diagnose more issues in parallel.
 - Fallback: none implicit. If the configured provider fails permanently, the issue shows the failure and a *Retry* button.

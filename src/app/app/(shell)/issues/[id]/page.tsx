@@ -6,7 +6,7 @@ import { ago, Demo, Empty, iso, IssueStatus, Panel, Severity, Verification } fro
 import { fixPacket, latestDiagnoses, type DiagnosisRow } from "@/lib/ai/diagnose";
 import { resolveProvider } from "@/lib/ai/settings";
 import { listIntegrations } from "@/lib/integrations";
-import { getIssue, issueTimeline } from "@/lib/issues";
+import { fixStages, getIssue, issueTimeline } from "@/lib/issues";
 import { requireWorkspaceOf } from "@/lib/session";
 import { getWorkspace, tx } from "@/lib/workspaces";
 
@@ -41,6 +41,10 @@ export default async function IssuePage({ params }: { params: Promise<{ id: stri
   const lastAttempt = diagnoses[0];
   const github = integrations.find((g) => g.kind === "github");
   const lastFix = timeline.fixes[0];
+  const stages = fixStages(issue, {
+    investigation: timeline.investigations.length ? "By a person or an agent" : dx ? "By AI only. Its hypotheses are not confirmed" : null,
+    fix: lastFix ?? null,
+  });
 
   return (
     <div className="page">
@@ -94,6 +98,7 @@ export default async function IssuePage({ params }: { params: Promise<{ id: stri
             action={aiReady ? <DiagnoseButton id={id} again={Boolean(dx)} /> : undefined}
           >
             <div className="panel-body">
+              {dx && lastAttempt?.status === "failed" && <div className="notice notice-warn" style={{ marginBottom: 14 }}>The latest diagnosis failed: {lastAttempt.error ?? "unknown error"}. This is the one from {ago(dx.created_at)}.</div>}
               {dx?.output ? (
                 <DiagnosisView d={dx} />
               ) : (
@@ -176,6 +181,17 @@ export default async function IssuePage({ params }: { params: Promise<{ id: stri
 
           <Panel title="Fix &amp; verification">
             <div className="panel-body stack">
+              <dl className="kv">
+                {stages.map((s) => (
+                  <div key={s.name} style={{ display: "contents" }}>
+                    <dt>{s.name}</dt>
+                    <dd>
+                      <span className={`badge ${s.state === "done" ? "badge-ok" : s.state === "bad" ? "badge-bad" : "badge-outline"}`}>{s.state === "done" ? "Yes" : s.state === "bad" ? "No" : "Open"}</span>{" "}
+                      <span className="small muted">{s.detail}</span>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
               {lastFix ? (
                 <div className="stack" style={{ ["--gap" as string]: "4px" }}>
                   <span className="eyebrow">Latest fix report · {ago(lastFix.created_at)}</span>
@@ -183,7 +199,7 @@ export default async function IssuePage({ params }: { params: Promise<{ id: stri
                   <span className="small muted">
                     {lastFix.reported_by}
                     {lastFix.commit_sha && <> · <span className="mono">{lastFix.commit_sha.slice(0, 10)}</span></>}
-                    {lastFix.deployed ? " · deployed" : " · not deployed yet"}
+                    {stages[3].state === "done" ? " · deployed" : " · not deployed yet"}
                   </span>
                 </div>
               ) : (
@@ -200,7 +216,7 @@ export default async function IssuePage({ params }: { params: Promise<{ id: stri
                   </div>
                 </details>
               )}
-              <p className="small faint">Uptime marks an issue resolved only after the fix is deployed and the error stays away for the observation window.</p>
+              <p className="small faint">Verified means that the source of the error confirmed it did not come back during the observation window. If Uptime only heard nothing, it says so instead.</p>
             </div>
           </Panel>
 

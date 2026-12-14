@@ -1,8 +1,8 @@
 import type { z } from "zod";
 import { asSystem } from "../db";
-import type { Fetch } from "../integrations/http";
+import { ProviderError, type Fetch } from "../integrations/http";
 import { estimateCost } from "./pricing";
-import { complete, isLocal, type ProviderConfig } from "./providers";
+import { complete, maxOutputTokens, type Completion, type ProviderConfig } from "./providers";
 
 export class AiOutputError extends Error {
   constructor(
@@ -32,6 +32,12 @@ export function extractJson(text: string): unknown {
   throw new Error("Unterminated JSON object in model output");
 }
 
+/** Why an unfinished reply cannot be used, in words that say what to do. Asking again would end the same way. */
+export function assertFinished(cfg: ProviderConfig, r: Completion) {
+  if (r.stop === "length") throw new ProviderError(`${cfg.model} reached its output limit before it finished answering. Raise UPTIME_AI_MAX_TOKENS on the server, or choose a model that thinks less.`, 422);
+  if (r.stop === "refused") throw new ProviderError(`${cfg.model} declined to answer (the provider's safety filter). Try again or choose another model.`, 422);
+}
+
 export type StructuredResult<T> = { data: T; raw: string; inputTokens: number; outputTokens: number; costUsd: number | null };
 
 /**
@@ -46,7 +52,7 @@ export async function runStructured<S extends z.ZodTypeAny>(
   schema: S,
   fetchImpl: Fetch = fetch,
 ): Promise<StructuredResult<z.infer<S>>> {
-  const timeoutMs = Number(process.env.UPTIME_AI_TIMEOUT_MS ?? (isLocal(cfg) ? 180000 : 60000));
+  const timeoutMs = Number(process.env.UPTIME_AI_TIMEOUT_MS || 180000);
   let inTok = 0;
   let outTok = 0;
   let user = prompt.user;
@@ -55,7 +61,7 @@ export async function runStructured<S extends z.ZodTypeAny>(
   for (let attempt = 0; attempt < 2; attempt++) {
     let r;
     try {
-      r = await complete(cfg, { system: prompt.system, user, json: true, maxTokens: 1800, timeoutMs }, fetchImpl);
+      r = await complete(cfg, { system: prompt.system, user, json: true, maxTokens: maxOutputTokens(cfg), timeoutMs }, fetchImpl);
     } catch (e) {
       await recordUsage(workspaceId, cfg, purpose, null, null, false).catch(() => {});
       throw e; // transport/auth errors: the job runner decides on retry
@@ -66,6 +72,7 @@ export async function runStructured<S extends z.ZodTypeAny>(
     const parsed = schema.safeParse(extractJsonSafe(raw));
     await recordUsage(workspaceId, cfg, purpose, r.inputTokens, r.outputTokens, parsed.success);
     if (parsed.success) return { data: parsed.data, raw, inputTokens: inTok, outputTokens: outTok, costUsd: estimateCost(cfg.kind, cfg.model, inTok, outTok) };
+    assertFinished(cfg, r);
     lastErr = parsed.error.issues.slice(0, 8).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
     user = `${prompt.user}\n\nYour previous reply was not valid. Problems: ${lastErr}\nReply again with ONLY the JSON object, fixing those problems.`;
   }

@@ -13,9 +13,10 @@ const cap = (s: string | null | undefined, n: number) => (s ? (s.length > n ? s.
 
 /**
  * Deterministic evidence for one issue: only whitelisted columns, hard size limits, redacted.
+ * `fetchImpl` null: stored data only, no request to GitHub.
  * Each item gets an id (I1, S1, E1, D1, C1, H1, K1, F1) the model must cite.
  */
-export async function buildIssueEvidence(workspaceId: string, issueId: string, fetchImpl: Fetch = fetch): Promise<Evidence> {
+export async function buildIssueEvidence(workspaceId: string, issueId: string, fetchImpl: Fetch | null = fetch): Promise<Evidence> {
   const missing: string[] = [];
   const data = await withWorkspace(workspaceId, async (sql) => {
     const [issue] = await sql.query<Issue & { project_name: string; production_url: string | null; repo_full_name: string | null }>(
@@ -90,7 +91,7 @@ export async function buildIssueEvidence(workspaceId: string, issueId: string, f
   });
 
   // commits for the suspect deployment, if GitHub is connected
-  if (correlated?.commit_sha) {
+  if (fetchImpl && correlated?.commit_sha) {
     try {
       const gh = await githubAccess(workspaceId, issue.project_id, fetchImpl);
       if (gh) {

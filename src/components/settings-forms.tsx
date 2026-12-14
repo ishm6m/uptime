@@ -58,7 +58,7 @@ export function WorkspaceForm({ name, aiEnabled, observation }: { name: string; 
       <div className="field" style={{ maxWidth: 260 }}>
         <label htmlFor="observation_minutes">Verification window (minutes)</label>
         <input id="observation_minutes" name="observation_minutes" className="input" type="number" min={1} max={1440} defaultValue={observation} />
-        <span className="hint">Minimum quiet time after a fix deploys before an issue counts as verified. Rare errors automatically get a longer window.</span>
+        <span className="hint">Minimum quiet time after a fix deploys before Uptime decides whether a fix is verified. Rare errors automatically get a longer window.</span>
       </div>
       <div>
         <Submit>Save</Submit>

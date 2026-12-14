@@ -23,14 +23,14 @@ export async function enqueue(
   );
 }
 
-/** Claim one due job. Safe across many workers (SKIP LOCKED). Also recovers jobs whose lock expired. */
+/** Claim one due job. Safe across many workers (SKIP LOCKED). Also recovers jobs whose worker died (lock expired). */
 export async function claim(kinds?: JobKind[]): Promise<Job | null> {
   const [job] = await asSystem((sql) =>
     sql.query<Job>(
       `UPDATE jobs SET status='running', attempts = attempts + 1, locked_until = now() + interval '5 minutes'
        WHERE id = (
          SELECT id FROM jobs
-         WHERE ((status='queued' AND run_at <= now()) OR (status='running' AND locked_until < now()))
+         WHERE ((status='queued' AND run_at <= now()) OR (status='running' AND locked_until < now() AND attempts < max_attempts))
            AND ($1::text[] IS NULL OR kind = ANY($1))
          ORDER BY run_at FOR UPDATE SKIP LOCKED LIMIT 1)
        RETURNING id, kind, workspace_id, payload, attempts, max_attempts`,
@@ -38,6 +38,21 @@ export async function claim(kinds?: JobKind[]): Promise<Job | null> {
     ),
   );
   return job ?? null;
+}
+
+/** A running job keeps its lock for as long as its worker lives, so a slow model call is never run twice. */
+export async function extendLock(id: string) {
+  await asSystem((sql) => sql.query(`UPDATE jobs SET locked_until = now() + interval '5 minutes' WHERE id=$1 AND status='running'`, [id]));
+}
+
+/** Jobs whose worker died during the last attempt. Returned so the caller can record that they gave up. */
+export async function reapExpired() {
+  return asSystem((sql) =>
+    sql.query<Job>(
+      `UPDATE jobs SET status='dead', last_error='The worker stopped during the last attempt', locked_until=NULL, finished_at=now()
+       WHERE status='running' AND locked_until < now() AND attempts >= max_attempts RETURNING id, kind, workspace_id, payload, attempts, max_attempts`,
+    ),
+  );
 }
 
 export async function complete(id: string) {

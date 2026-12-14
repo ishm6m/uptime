@@ -61,8 +61,8 @@ services:
     <<: *app
     command: ["node", "worker.mjs"]
     healthcheck:
-      # The worker touches this file at least between jobs; one slow AI job can take several minutes.
-      test: ["CMD", "node", "-e", "process.exit(Date.now() - fs.statSync(os.tmpdir() + '/uptime-worker-alive').mtimeMs < 900000 ? 0 : 1)"]
+      # The worker touches this file every few seconds, also while a slow AI job runs.
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - fs.statSync(os.tmpdir() + '/uptime-worker-alive').mtimeMs < 120000 ? 0 : 1)"]
       interval: 30s
       timeout: 5s
       start_period: 20s

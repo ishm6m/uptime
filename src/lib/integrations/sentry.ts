@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { safeEqual } from "../crypto";
+import { AppError } from "../errors";
 import type { NormalizedEvent, StackFrame } from "../ingest";
 import { httpJson, type Fetch } from "./http";
 import { assertProviderUrl } from "../net";
@@ -37,6 +38,8 @@ const SentryEvent = z.object({
   datetime: z.string().nullish(),
   timestamp: z.union([z.string(), z.number()]).nullish(),
   web_url: z.string().nullish(),
+  url: z.string().nullish(),
+  project: z.union([z.string(), z.number()]).nullish(),
   release: z.string().nullish(),
   request: z.object({ url: z.string().nullish(), method: z.string().nullish() }).passthrough().nullish(),
   exception: z.object({ values: z.array(Exception).nullish() }).nullish(),
@@ -52,6 +55,8 @@ const SentryIssue = z.object({
   web_url: z.string().nullish(),
   level: z.string().nullish(),
   status: z.string().nullish(),
+  substatus: z.string().nullish(),
+  project: z.object({ id: z.union([z.string(), z.number()]).nullish(), slug: z.string().nullish() }).passthrough().nullish(),
   firstSeen: z.string().nullish(),
   lastSeen: z.string().nullish(),
   metadata: z.object({ type: z.string().nullish(), value: z.string().nullish() }).passthrough().nullish(),
@@ -66,9 +71,22 @@ export function stackFromException(values: z.infer<typeof Exception>[] | null | 
   return frames.map((f) => ({ filename: f.filename ?? f.abs_path ?? null, function: f.function ?? null, lineno: f.lineno ?? null, colno: f.colno ?? null, in_app: f.in_app ?? null }));
 }
 
-function fromEvent(ev: z.infer<typeof SentryEvent>): NormalizedEvent {
+/** A missing or unreadable time must not lose the event. */
+const time = (v: string | number | null | undefined) => {
+  const d = typeof v === "number" ? new Date(v * 1000) : v ? new Date(v) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
+
+/** One Sentry integration sends the issues of every project in the organization. `want` is a project slug or numeric id. */
+function inProject(want: string | null | undefined, id: string | number | null | undefined, slug: string | null | undefined) {
+  if (!want) return true;
+  const got = /^\d+$/.test(want) ? id : slug;
+  if (got == null || got === "") throw new AppError(`This Sentry webhook does not say which project it belongs to by ${/^\d+$/.test(want) ? "ID" : "slug"}. Set the Sentry project to its ${/^\d+$/.test(want) ? "slug" : "numeric ID"} instead.`);
+  return String(got).toLowerCase() === want.toLowerCase();
+}
+
+function fromEvent(ev: z.infer<typeof SentryEvent>, via: "error" | "event_alert"): NormalizedEvent {
   const ex = ev.exception?.values?.at(-1);
-  const ts = ev.datetime ?? (typeof ev.timestamp === "number" ? new Date(ev.timestamp * 1000).toISOString() : ev.timestamp);
   return {
     source: "sentry",
     kind: "error",
@@ -78,39 +96,56 @@ function fromEvent(ev: z.infer<typeof SentryEvent>): NormalizedEvent {
     message: ex?.value ? `${ex.type ?? "Error"}: ${ex.value}` : (ev.message ?? ev.title),
     level: ev.level ?? "error",
     environment: ev.environment ?? null,
-    occurredAt: ts ? new Date(ts) : new Date(),
+    occurredAt: time(ev.datetime) ?? time(ev.timestamp) ?? new Date(),
     culprit: ev.culprit ?? null,
     stack: stackFromException(ev.exception?.values),
     url: ev.web_url ?? null,
-    payload: { release: ev.release ?? null, request: ev.request ? { url: ev.request.url ?? null, method: ev.request.method ?? null } : null, sentry_issue_id: ev.issue_id },
+    payload: { release: ev.release ?? null, request: ev.request ? { url: ev.request.url ?? null, method: ev.request.method ?? null } : null, sentry_issue_id: ev.issue_id, via },
   };
 }
 
 /** Sentry-Hook-Resource → normalized events. Unknown resources return [] (acknowledged, ignored). */
-export function normalizeSentry(body: unknown, headers: Headers): NormalizedEvent[] {
+export function normalizeSentry(body: unknown, headers: Headers, cfg: { project?: string | null } = {}): NormalizedEvent[] {
   const resource = headers.get("sentry-hook-resource");
   const env = Envelope.parse(body);
-  if (resource === "error") return [fromEvent(SentryEvent.parse(env.data.error))];
-  if (resource === "event_alert") return [fromEvent(SentryEvent.parse(env.data.event))];
+  if (resource === "error" || resource === "event_alert") {
+    const ev = SentryEvent.parse(resource === "error" ? env.data.error : env.data.event);
+    // events carry the numeric project id; the slug is only in their API url
+    return inProject(cfg.project, ev.project, ev.url?.match(/\/projects\/[^/]+\/([^/]+)\//)?.[1]) ? [fromEvent(ev, resource)] : [];
+  }
   if (resource === "issue") {
     const i = SentryIssue.parse(env.data.issue);
+    if (!inProject(cfg.project, i.project?.id, i.project?.slug)) return [];
     const url = i.web_url ?? i.permalink ?? null;
     if (env.action === "created") {
       return [{
         source: "sentry", kind: "error", externalId: `issue:${i.id}:created`, fingerprint: `sentry:${i.id}`,
         title: i.title, message: i.metadata?.value ? `${i.metadata.type ?? "Error"}: ${i.metadata.value}` : i.title,
-        level: i.level ?? "error", occurredAt: new Date(i.firstSeen ?? Date.now()), culprit: i.culprit ?? null, url,
+        level: i.level ?? "error", occurredAt: time(i.firstSeen) ?? new Date(), culprit: i.culprit ?? null, url,
         payload: { sentry_issue_id: i.id, short_id: i.shortId ?? null },
       }];
     }
     const reqId = headers.get("request-id") ?? `${i.lastSeen ?? Date.now()}`;
     return [{
       source: "sentry", kind: "issue_state", externalId: `issue:${i.id}:${env.action}:${reqId}`, fingerprint: `sentry:${i.id}`,
-      title: `Sentry marked issue ${env.action}`, message: i.title, occurredAt: new Date(), url,
-      payload: { sentry_issue_id: i.id, action: env.action },
+      title: `Sentry marked issue ${env.action}${i.substatus ? ` (${i.substatus})` : ""}`, message: i.title, occurredAt: new Date(), url,
+      // "unresolved" alone can be a person clicking a button; these two mean new errors
+      recurrence: env.action === "unresolved" && ["regressed", "escalating"].includes(i.substatus ?? ""),
+      lastSeen: time(i.lastSeen),
+      payload: { sentry_issue_id: i.id, action: env.action, substatus: i.substatus ?? null, last_seen: i.lastSeen ?? null },
     }];
   }
   return [];
+}
+
+/** When Sentry last saw this issue, whatever the webhooks delivered (needs auth token with event:read). */
+export async function fetchSentryLastSeen(fetchImpl: Fetch, cfg: { baseUrl?: string | null; org: string; token: string }, sentryIssueId: string) {
+  await assertProviderUrl(cfg.baseUrl);
+  const base = (cfg.baseUrl || "https://sentry.io").replace(/\/$/, "");
+  const i = await httpJson<{ lastSeen?: string | null }>(fetchImpl, `${base}/api/0/organizations/${encodeURIComponent(cfg.org)}/issues/${encodeURIComponent(sentryIssueId)}/`, {
+    headers: { authorization: `Bearer ${cfg.token}` },
+  });
+  return time(i.lastSeen);
 }
 
 /** Pull the latest event of a Sentry issue for a full stack trace (needs auth token with event:read). */
@@ -132,9 +167,11 @@ export async function fetchLatestSentryEvent(
   return { stack: stackFromException(values), message: last?.value ? `${last.type ?? "Error"}: ${last.value}` : (ev.message ?? null) };
 }
 
-export async function testSentry(fetchImpl: Fetch, cfg: { baseUrl?: string | null; org: string; token: string }) {
+/** Reads one issue: the same permission (event:read) that stack traces and verification need. */
+export async function testSentry(fetchImpl: Fetch, cfg: { baseUrl?: string | null; org: string; token: string; project?: string | null }) {
   await assertProviderUrl(cfg.baseUrl);
   const base = (cfg.baseUrl || "https://sentry.io").replace(/\/$/, "");
-  await httpJson(fetchImpl, `${base}/api/0/organizations/${encodeURIComponent(cfg.org)}/`, { headers: { authorization: `Bearer ${cfg.token}` } });
-  return `Authenticated to Sentry organization "${cfg.org}"`;
+  const q = new URLSearchParams({ limit: "1", ...(cfg.project && { project: cfg.project }) });
+  await httpJson(fetchImpl, `${base}/api/0/organizations/${encodeURIComponent(cfg.org)}/issues/?${q}`, { headers: { authorization: `Bearer ${cfg.token}` } });
+  return `Sentry issues of "${cfg.project ?? cfg.org}" are readable`;
 }

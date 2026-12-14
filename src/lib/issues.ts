@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withWorkspace, type Sql } from "./db";
+import type { Sql } from "./db";
 import { audit } from "./audit";
 import { AppError, notFound } from "./errors";
 import { enqueue } from "./jobs";
@@ -37,7 +37,7 @@ export type Issue = {
   severity: "low" | "medium" | "high" | "critical";
   status: IssueStatus;
   resolution: "verified" | "manual" | null;
-  verification: "none" | "pending" | "passed" | "failed";
+  verification: "none" | "pending" | "passed" | "failed" | "inconclusive";
   verification_note: string | null;
   environment: string | null;
   external_url: string | null;
@@ -112,13 +112,17 @@ export async function transition(ctx: Ctx, id: string, action: IssueAction) {
     const issue = await getIssue(ctx, id, sql);
     if (!t.from.includes(issue.status)) throw new AppError(`Cannot ${action.replace("_", " ")} an issue that is ${issue.status.replaceAll("_", " ")}`, 409, "invalid_transition");
     const manual = action === "resolve_manual";
+    // these decisions end any running or earlier verification; its result and note no longer describe the issue
+    const clear = !["acknowledge", "investigate"].includes(action);
     await sql.query(
       `UPDATE issues SET status=$2,
          resolution = CASE WHEN $3 THEN 'manual' WHEN $2 <> 'resolved' THEN NULL ELSE resolution END,
          resolved_at = CASE WHEN $3 THEN now() WHEN $2 <> 'resolved' THEN NULL ELSE resolved_at END,
-         verification = CASE WHEN $3 AND verification = 'pending' THEN 'none' ELSE verification END
+         verification = CASE WHEN $4 THEN 'none' ELSE verification END,
+         verification_note = CASE WHEN $4 THEN NULL ELSE verification_note END,
+         verify_after = CASE WHEN $4 THEN NULL ELSE verify_after END
        WHERE id=$1`,
-      [id, t.to, manual],
+      [id, t.to, manual, clear],
     );
     await audit(sql, ctx.workspaceId, ctx.actor, `issue.${action}`, { type: "issue", id });
     return t.to;
@@ -186,46 +190,29 @@ async function startVerification(ctx: Ctx, sql: Sql, issueId: string) {
     [issueId],
   );
   await enqueue(sql, { kind: "verify_issue", workspaceId: ctx.workspaceId, payload: { issueId }, runAt: new Date(row.verify_after), dedupeKey: `verify:${issueId}` });
-  return { status: "fix_in_progress" as const, verification: "pending" as const, verify_after: new Date(row.verify_after).toISOString(), plan: "Uptime will mark the issue verified if no new occurrences arrive and uptime checks pass during the observation window." };
+  return { status: "fix_in_progress" as const, verification: "pending" as const, verify_after: new Date(row.verify_after).toISOString(), plan: "When the observation window ends, Uptime marks the fix verified only if the error's source confirms that it did not come back and uptime checks pass. Without that evidence the result is inconclusive." };
 }
 
-/**
- * Worker: decide verification from evidence. Never called from user input.
- * Signals: (1) no occurrences since the fix went live, (2) all enabled checks' latest result ok.
- */
-export async function verifyIssue(workspaceId: string, issueId: string, now = new Date()) {
-  return withWorkspace(workspaceId, async (sql) => {
-    const [issue] = await sql.query<Issue>(`SELECT * FROM issues WHERE id=$1`, [issueId]);
-    if (!issue || issue.verification !== "pending" || !issue.verify_started_at) return { outcome: "skipped" as const };
-    if (issue.verify_after && new Date(issue.verify_after) > now) return { outcome: "not_due" as const, at: new Date(issue.verify_after) };
+export type Stage = { name: string; state: "done" | "open" | "bad"; detail: string };
 
-    const [{ n }] = await sql.query<{ n: number }>(`SELECT count(*)::int AS n FROM events WHERE issue_id=$1 AND kind='error' AND occurred_at >= $2`, [issueId, issue.verify_started_at]);
-    const checks = await sql.query<{ url: string; ok: boolean | null }>(
-      `SELECT c.url, (SELECT r.ok FROM check_results r WHERE r.check_id=c.id ORDER BY r.created_at DESC LIMIT 1) AS ok
-       FROM checks c WHERE c.project_id=$1 AND c.enabled`,
-      [issue.project_id],
-    );
-    const failing = checks.filter((c) => c.ok === false);
-    const signals = [`no new occurrences since ${new Date(issue.verify_started_at).toISOString()}`];
-    if (checks.length) signals.push(`${checks.length - failing.length}/${checks.length} uptime checks passing`);
-    else signals.push("no uptime checks configured (verification used the error signal only)");
-
-    if (n === 0 && failing.length === 0) {
-      await sql.query(
-        `UPDATE issues SET status='resolved', resolution='verified', verification='passed', resolved_at=now(), verification_note=$2 WHERE id=$1`,
-        [issueId, `Verified: ${signals.join("; ")}.`],
-      );
-      await audit(sql, workspaceId, { type: "system", id: null }, "issue.verified", { type: "issue", id: issueId }, { signals });
-      return { outcome: "passed" as const, signals };
-    }
-    const reason = n > 0 ? `${n} new occurrence(s) after the fix went live` : `uptime check failing: ${failing.map((c) => c.url).join(", ")}`;
-    await sql.query(
-      `UPDATE issues SET verification='failed', status = CASE WHEN $3 THEN 'reopened' ELSE status END, verification_note=$2 WHERE id=$1`,
-      [issueId, `Verification failed: ${reason}.`, n > 0],
-    );
-    await audit(sql, workspaceId, { type: "system", id: null }, "issue.verification_failed", { type: "issue", id: issueId }, { reason });
-    return { outcome: "failed" as const, reason };
-  });
+/** What is actually known about an issue, step by step. Reported, deployed and verified are different claims. */
+export function fixStages(i: Issue, has: { investigation: string | null; fix: { created_at: Date; deployed: boolean; reported_by: string } | null }): Stage[] {
+  const { fix, investigation } = has;
+  const live = Boolean(fix && (fix.deployed || (i.verify_started_at && new Date(i.verify_started_at) >= new Date(fix.created_at))));
+  const verified: Record<Issue["verification"], [Stage["state"], string]> = {
+    none: ["open", "Not checked"],
+    pending: ["open", "Watching production. Nothing is proven yet"],
+    passed: ["done", "The source of the error confirms that it did not come back"],
+    failed: ["bad", "The error came back"],
+    inconclusive: ["open", "Unknown: not enough evidence to say whether the fix worked"],
+  };
+  return [
+    { name: "Error detected", state: "done", detail: `${i.occurrences} received by Uptime` },
+    { name: "Investigated", state: investigation ? "done" : "open", detail: investigation ?? "Not yet" },
+    { name: "Fix reported", state: fix ? "done" : "open", detail: fix ? `By ${fix.reported_by}. Uptime has not reviewed it` : "Not yet" },
+    { name: "Fix deployed", state: live ? "done" : "open", detail: live ? (fix!.deployed ? "As reported with the fix" : "A production deploy followed the report, or someone confirmed it") : "Not confirmed" },
+    { name: "Fix verified", state: verified[i.verification][0], detail: verified[i.verification][1] },
+  ];
 }
 
 export async function setGithubIssueUrl(sql: Sql, issueId: string, url: string) {

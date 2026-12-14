@@ -40,7 +40,7 @@ Tests never call real third-party APIs or AI providers: fetch is stubbed, and AI
 | `migrations/` | SQL migrations, including row-level security policies |
 | `src/lib/db` | Postgres/PGlite access, `withWorkspace` (RLS) and `asSystem` |
 | `src/lib/ingest.ts` | Event normalization → dedupe → issue grouping → deploy correlation |
-| `src/lib/issues.ts` | Issue lifecycle and fix verification |
+| `src/lib/issues.ts`, `src/lib/verify.ts` | Issue lifecycle; fix verification |
 | `src/lib/integrations/` | GitHub, Sentry and Vercel clients and webhook handling |
 | `src/lib/ai/` | Provider adapters, evidence, prompts, guards, fix packets |
 | `src/lib/mcp/` | MCP server and HTTP transport |

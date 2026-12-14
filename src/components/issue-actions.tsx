@@ -83,7 +83,7 @@ export function GithubIssueForm({ id, title, body, repo }: { id: string; title: 
     <ActionForm action={createGithubIssueAction}>
       <input type="hidden" name="id" value={id} />
       <p className="small muted">
-        Preview and edit before anything is sent. This creates one issue in <span className="mono">{repo}</span> with the token you connected.
+        Preview and edit before anything is sent. This creates one issue in <span className="mono">{repo}</span> with the token you connected. Uptime removes secrets, email and IP addresses it recognises once more before sending; read the text yourself too.
       </p>
       <div className="field">
         <label htmlFor="gh-title">Title</label>

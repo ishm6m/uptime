@@ -15,7 +15,7 @@ const TOOLS: Array<[string, string]> = [
   ["get_deployment_history", "Recent deployments and the issues that followed them"],
   ["get_fix_packet", "Markdown brief for fixing one issue"],
   ["create_investigation", "Record a question or notes against an issue"],
-  ["report_fix_result", "Report a fix; Uptime verifies it in production"],
+  ["report_fix_result", "Report a fix; Uptime then looks for evidence in production that it worked"],
 ];
 
 export default async function Agents() {

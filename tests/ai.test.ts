@@ -1,11 +1,16 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyGuards, diagnoseIssue, fixPacket, latestDiagnoses } from "@/lib/ai/diagnose";
-import { complete, listModels } from "@/lib/ai/providers";
-import { redact } from "@/lib/ai/redact";
-import { extractJson } from "@/lib/ai/run";
+import { estimateCost } from "@/lib/ai/pricing";
+import { complete, listModels, maxOutputTokens } from "@/lib/ai/providers";
+import { redact, redactDeep } from "@/lib/ai/redact";
+import { extractJson, runStructured } from "@/lib/ai/run";
 import { DiagnosisSchema } from "@/lib/ai/schemas";
 import { addProvider, testProvider } from "@/lib/ai/settings";
 import { ingest } from "@/lib/ingest";
+import { connectIntegration, createIssueOnGithub } from "@/lib/integrations";
+import { createMcpServer } from "@/lib/mcp/server";
 import { testSentry } from "@/lib/integrations/sentry";
 import { updateWorkspace } from "@/lib/workspaces";
 import { fakeServer, freshDb, setup, stubFetch } from "./helpers";
@@ -72,6 +77,158 @@ describe("provider adapters (wire format)", () => {
     expect(await complete({ kind: "anthropic", model: "claude-sonnet-x", apiKey: "sk-ant-test" }, req, f)).toMatchObject({ text: '{"ok":true}', inputTokens: 5 });
     expect(anthropicBody.system).toBe("s");
     expect(await complete({ kind: "gemini", model: "gemini-2.5-flash", apiKey: "g" }, req, f)).toMatchObject({ text: '{"ok":true}', outputTokens: 2 });
+  });
+});
+
+describe("request bodies for current models", () => {
+  const req = { system: "s", user: "u", json: true, maxTokens: 16000, timeoutMs: 1000 };
+  const capture = (reply: unknown, status = 200) => {
+    const bodies: Record<string, unknown>[] = [];
+    const f = (async (_u: RequestInfo | URL, init?: RequestInit) => { bodies.push(JSON.parse(String(init!.body))); return Response.json(reply, { status }); }) as typeof fetch;
+    return { bodies, f };
+  };
+  const chat = (content: string, finish_reason = "stop") => ({ choices: [{ finish_reason, message: { content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+
+  it("OpenAI: max_completion_tokens, and neither max_tokens nor temperature", async () => {
+    const { bodies, f } = capture(chat("{}"));
+    await complete({ kind: "openai", model: "gpt-6.2-sol", apiKey: "k" }, req, f);
+    expect(bodies[0]).toEqual({ model: "gpt-6.2-sol", messages: [{ role: "system", content: "s" }, { role: "user", content: "u" }], max_completion_tokens: 16000, response_format: { type: "json_object" } });
+  });
+  it("OpenAI-compatible servers and Ollama keep max_tokens and a low temperature", async () => {
+    for (const kind of ["openai_compatible", "ollama"] as const) {
+      const { bodies, f } = capture(chat("{}"));
+      await complete({ kind, model: "m", baseUrl: kind === "ollama" ? "http://localhost:11434" : "http://localhost:1234/v1" }, req, f);
+      expect(bodies[0]).toMatchObject({ max_tokens: 16000, temperature: 0.1 });
+      expect(bodies[0]).not.toHaveProperty("max_completion_tokens");
+    }
+  });
+  it("Anthropic: max_tokens and no sampling parameters", async () => {
+    const { bodies, f } = capture({ content: [{ type: "thinking", thinking: "" }, { type: "text", text: "{}" }], stop_reason: "end_turn" });
+    expect((await complete({ kind: "anthropic", model: "claude-opus-5-5", apiKey: "k" }, req, f)).text).toBe("{}");
+    expect(bodies[0]).toEqual({ model: "claude-opus-5-5", max_tokens: 16000, system: "s", messages: [{ role: "user", content: "u" }] });
+  });
+  it("Gemini: no temperature, and thinking tokens count as output", async () => {
+    const { bodies, f } = capture({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "hm", thought: true }, { text: "{}" }] } }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: 30 } });
+    expect(await complete({ kind: "gemini", model: "gemini-3-pro", apiKey: "k" }, req, f)).toMatchObject({ text: "{}", outputTokens: 32 });
+    expect(bodies[0].generationConfig).toEqual({ maxOutputTokens: 16000, responseMimeType: "application/json" });
+  });
+  it("leaves room for thinking by default, less on other servers, and lets the operator decide", () => {
+    expect(maxOutputTokens({ kind: "openai", model: "m" })).toBe(16000);
+    expect(maxOutputTokens({ kind: "ollama", model: "m" })).toBe(4000);
+    vi.stubEnv("UPTIME_AI_MAX_TOKENS", "9000");
+    expect(maxOutputTokens({ kind: "ollama", model: "m" })).toBe(9000);
+    vi.unstubAllEnvs();
+  });
+  it("asks a model with a lower output limit again with less, but not for other errors", async () => {
+    const sent: number[] = [];
+    const f = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      const { max_tokens } = JSON.parse(String(init!.body));
+      sent.push(max_tokens);
+      return max_tokens > 4096
+        ? Response.json({ error: { message: `max_tokens: ${max_tokens} > 4096, which is the maximum allowed number of output tokens` } }, { status: 400 })
+        : Response.json({ content: [{ type: "text", text: "{}" }] });
+    }) as typeof fetch;
+    await complete({ kind: "anthropic", model: "old", apiKey: "k" }, req, f);
+    expect(sent).toEqual([16000, 4096]);
+    const bad = capture({ error: { message: "model not found" } }, 400);
+    await expect(complete({ kind: "openai", model: "x", apiKey: "k" }, req, bad.f)).rejects.toThrow("api.openai.com responded 400: model not found");
+    expect(bad.bodies).toHaveLength(1);
+  });
+  it("says clearly that a reply was cut off or declined, and does not ask twice", async () => {
+    const cases: Array<[Parameters<typeof complete>[0], unknown, RegExp]> = [
+      [{ kind: "openai", model: "m1", apiKey: "k" }, chat("", "length"), /m1 reached its output limit.*UPTIME_AI_MAX_TOKENS/],
+      [{ kind: "anthropic", model: "m2", apiKey: "k" }, { content: [], stop_reason: "max_tokens" }, /m2 reached its output limit/],
+      [{ kind: "gemini", model: "m3", apiKey: "k" }, { candidates: [{ finishReason: "MAX_TOKENS" }] }, /m3 reached its output limit/],
+      [{ kind: "anthropic", model: "m4", apiKey: "k" }, { content: [], stop_reason: "refusal" }, /m4 declined to answer/],
+      [{ kind: "openai", model: "m5", apiKey: "k" }, { choices: [{ finish_reason: "stop", message: { content: null, refusal: "no" } }] }, /m5 declined/],
+      [{ kind: "gemini", model: "m6", apiKey: "k" }, { promptFeedback: { blockReason: "SAFETY" } }, /m6 declined/],
+    ];
+    for (const [cfg, reply, message] of cases) {
+      const { bodies, f } = capture(reply);
+      await expect(runStructured(s.ws.id, cfg, "test", { system: "s", user: "u" }, DiagnosisSchema, f)).rejects.toThrow(message);
+      expect(bodies).toHaveLength(1);
+    }
+  });
+  it("prices known models and stays silent about unknown ones", () => {
+    expect(estimateCost("anthropic", "claude-opus-5-5", 1e6, 1e6)).toBe(24);
+    expect(estimateCost("openai", "gpt-6.2-sol", 1e6, 1e6)).toBe(12);
+    expect(estimateCost("openai", "gpt-9", 1e6, 1e6)).toBeNull();
+  });
+});
+
+describe("redaction in everything that leaves Uptime", () => {
+  const SECRETS = ["hunter2secret", "sk-proj-abcdefghijklmnopqrstuvwx", "ghp_abcdefghijklmnopqrstuvwxyz1234", "correct-horse-9", ["glpat", "abcdefghij0123456789"].join("-")]; // joined: secret scanners would flag it
+  const dirty = `Error: connect postgres://app:hunter2secret@db.internal:5432/prod failed, https://bot:hunter2secret@git.example.com/x, key sk-proj-abcdefghijklmnopqrstuvwx, ghp_abcdefghijklmnopqrstuvwxyz1234, DB_PASSWORD=correct-horse-9, ${SECRETS[4]}`;
+  const clean = (text: string) => SECRETS.filter((x) => text.includes(x));
+
+  it("recognises database URLs, API keys, tokens and passwords", () => {
+    expect(clean(redact(dirty))).toEqual([]);
+    expect(redact("https://bot:pw1234@git.example.com/x")).toBe("https://[REDACTED:credentials]@git.example.com/x");
+    for (const x of ["rediss://:pw1234@h/0", "postgresql+asyncpg://u:pw1234@h/db", "aws_secret_access_key=pw1234", 'PWD: "pw1234"', "https://x.io/cb?sig=pw1234&a=1", '{"password":"pw1234"}']) expect(redact(x)).not.toContain("pw1234");
+    expect(redact("https://app.example.com:3000/a?b=1 at src/a.ts:10")).toBe("https://app.example.com:3000/a?b=1 at src/a.ts:10");
+    expect(redact(redact(dirty))).toBe(redact(dirty));
+  });
+
+  it("fix packet, MCP tools, GitHub issue and model prompt", async () => {
+    const t = await setup("Leaks");
+    const [{ issueId: id }] = await ingest({ workspaceId: t.ws.id, projectId: t.projectId }, [{
+      source: "sentry", kind: "error", externalId: "event:leak", fingerprint: "sentry:leak", title: dirty, message: dirty, culprit: dirty, occurredAt: new Date(),
+      url: "https://bot:hunter2secret@sentry.example.com/1", stack: [{ filename: "a.ts", function: "DB_PASSWORD=correct-horse-9", lineno: 1, in_app: true }], payload: { note: dirty },
+    }]);
+    const packet = await fixPacket(t.ctx, id!);
+    expect(clean(packet.markdown + packet.issue.title)).toEqual([]);
+    expect(packet.markdown).toContain("[REDACTED:connection_string]");
+
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createMcpServer(t.ctx).connect(a);
+    const mcp = new Client({ name: "t", version: "1" });
+    await mcp.connect(b);
+    for (const [name, args] of [["get_issue_details", { issue_id: id }], ["get_fix_packet", { issue_id: id }], ["list_open_issues", {}], ["get_project_health", { project_id: t.projectId }]] as const)
+      expect([name, clean(JSON.stringify(await mcp.callTool({ name, arguments: args })))]).toEqual([name, []]);
+
+    const sent: string[] = [];
+    const gh = stubFetch({
+      "/issues": (_u, init) => { sent.push(String(init!.body)); return Response.json({ html_url: "https://github.com/acme/app/issues/1", number: 1 }); },
+      "api.github.com/repos/acme/app": () => Response.json({ full_name: "acme/app", private: false, default_branch: "main" }),
+    });
+    await connectIntegration(t.ctx, t.projectId, "github", { token: "github_pat_" + "y".repeat(30) }, gh);
+    await createIssueOnGithub(t.ctx, id!, { title: `[Uptime] ${dirty}`.slice(0, 250), body: `edited by hand: ${dirty}` }, gh);
+    expect(sent).toHaveLength(1);
+    expect(clean(sent[0])).toEqual([]);
+
+    await addProvider(t.ctx, { kind: "openai", model: "m", api_key: "sk-test-key-123456789" });
+    let prompt = "";
+    await diagnoseIssue(t.ws.id, id!, "user", stubFetch({ "api.openai.com": (_u, init) => { prompt = String(init!.body); return Response.json({ choices: [{ message: { content: "{}" } }] }); } }));
+    expect(prompt).not.toBe("");
+    expect(clean(prompt)).toEqual([]);
+  });
+
+  it("keeps links to an Uptime on a LAN address usable over MCP", () => {
+    expect(redactDeep({ url: "http://192.168.1.5:3000/app/issues/1", message: "from 10.0.0.1" }, /url$/)).toEqual({ url: "http://192.168.1.5:3000/app/issues/1", message: "from [REDACTED:ip]" });
+  });
+});
+
+describe("opening an issue page", () => {
+  it("reuses commits from the saved diagnosis and never calls GitHub; an agent's request may", async () => {
+    const t = await setup("No calls");
+    const at = new Date(Date.now() - 60e3);
+    const [, { issueId: id }] = await ingest({ workspaceId: t.ws.id, projectId: t.projectId }, [
+      { source: "vercel", kind: "deployment", externalId: "d", title: "d", occurredAt: new Date(at.getTime() - 60e3), deployment: { externalId: "dpl", status: "ready", environment: "production", commitSha: "abc1234def" } },
+      { source: "sentry", kind: "error", externalId: "event:nc", fingerprint: "sentry:nc", title: "Error: nc", occurredAt: at },
+    ]);
+    const gh = stubFetch({
+      "api.github.com/repos/acme/app/commits": () => Response.json([{ sha: "abc1234def5678", html_url: "u", commit: { message: "Suspicious change" } }]),
+      "api.github.com/repos/acme/app": () => Response.json({ full_name: "acme/app", private: false, default_branch: "main" }),
+    });
+    await connectIntegration(t.ctx, t.projectId, "github", { token: "github_pat_" + "y".repeat(30) }, gh);
+    const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network on page load"));
+    expect((await fixPacket(t.ctx, id!)).markdown).not.toContain("Suspicious change");
+    expect((await fixPacket(t.ctx, id!, gh)).markdown).toContain("Suspicious change");
+    await addProvider(t.ctx, { kind: "mock", model: "mock" });
+    await diagnoseIssue(t.ws.id, id!, "user", gh);
+    expect((await fixPacket(t.ctx, id!)).markdown).toContain("Suspicious change");
+    expect(network).not.toHaveBeenCalled();
+    network.mockRestore();
   });
 });
 

@@ -184,7 +184,7 @@ function Issue({ i, step, advance }: { i: DemoIssue; step: Step; advance: () => 
     { text: "Your coding agent would take the fix packet below, change the code and report back. Play that step here.", button: "Let the agent fix it" },
     { text: "Fix reported. Uptime waits until it is live in production.", button: "Deploy the fix" },
     { text: `Fix deployed. Uptime is watching production for ${i.window} to see if the error comes back.${i.weak ? " This error was seen only once, so a quiet window is weak evidence." : ""}`, button: `Skip ahead ${i.window}` },
-    { text: `Verified: the fix is live and the error did not come back in ${i.window}. If it returns later, Uptime reopens the issue.`, button: null },
+    { text: `Verified: the fix is live, and the error's source confirms that it did not come back in ${i.window}. If the source could not confirm it, this would say “not enough evidence”. If the error returns later, Uptime reopens the issue.`, button: null },
   ][step];
   const timeline = [
     step >= 3 && ["check", "Verified resolved", "uptime", "just now"],
@@ -298,7 +298,7 @@ function Issue({ i, step, advance }: { i: DemoIssue; step: Step; advance: () => 
               ) : (
                 <p className="small muted">No fix reported yet.</p>
               )}
-              <p className="small faint">Uptime marks a fix verified only after it is deployed and the error stays away for the observation window.</p>
+              <p className="small faint">Verified means that the source of the error confirmed it did not come back during the observation window. If Uptime only heard nothing, it says so instead.</p>
             </div>
           </Panel>
 
